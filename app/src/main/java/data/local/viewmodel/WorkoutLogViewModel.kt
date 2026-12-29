@@ -330,15 +330,15 @@ class WorkoutLogViewModel(
                     System.currentTimeMillis(),
                     _elapsedTime.value,
                 )
-                try {
-                    if (!currentUserId.isNullOrBlank()) {
-                        saveWorkoutHistoryToFirebase(currentUserId, it)
-                    }
-                } catch (e: Exception) {
-                    Log.e("FirebaseError", e.message.toString())
-                }
-                workoutCompleteAnalysisScreenViewModel.setActiveWorkoutId(it)
                 repo.sessions.finishWorkout(it, System.currentTimeMillis(), _elapsedTime.value, true)
+                workoutCompleteAnalysisScreenViewModel.setActiveWorkoutId(it)
+                if (!currentUserId.isNullOrBlank()) {
+                    try {
+                        repo.sessions.saveWorkoutHistoryToFirebase(currentUserId, it)
+                    } catch (e: Exception) {
+                        Log.e("FirebaseError", e.message.toString())
+                    }
+                }
             }
             onComplete()
         }
@@ -358,12 +358,6 @@ class WorkoutLogViewModel(
         if (current1RM > previousMax) {
             calculateMaxMap[exerciseName] = current1RM
             maxOneRep.value = current1RM
-        }
-    }
-
-    fun saveWorkoutHistoryToFirebase(userId: String, sessionId: String) {
-        viewModelScope.launch {
-            repo.sessions.saveWorkoutHistoryToFirebase(userId, sessionId)
         }
     }
 }

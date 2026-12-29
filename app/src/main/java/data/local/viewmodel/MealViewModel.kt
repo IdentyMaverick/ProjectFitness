@@ -80,7 +80,7 @@ class MealViewModel(
                     combine(
                         mealStore.observe(userId),
                         workoutRepository.templates.observeWorkouts(),
-                        workoutRepository.sessions.observeHistoricalWorkouts(),
+                        workoutRepository.sessions.observeHistoricalWorkouts(userId),
                         profileFlow,
                     ) { day, workouts, history, profile ->
                         buildState(day, workouts, history, profile)
@@ -193,7 +193,10 @@ class MealViewModel(
         history: List<WorkoutHistoryFull>,
         profile: UserProfile?,
     ): MealUiState {
-        val trainedToday = history.any { isSameLocalDay(it.workoutHistory.dateTimestamp) }
+        val trainedToday =
+            history.any {
+                it.workoutHistory.isCompleted && isSameLocalDay(it.workoutHistory.dateTimestamp)
+            }
         val weight = profile?.weight?.let(::parsePositiveFloat)
         val height = profile?.height?.let(::parsePositiveFloat)
         val autoTargets =

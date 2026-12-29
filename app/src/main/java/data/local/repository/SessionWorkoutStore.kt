@@ -1,6 +1,7 @@
 package com.grozzbear.projectfitness.data.local.repository
 
 import android.util.Log
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -11,12 +12,15 @@ import data.local.entity.ExerciseLogWithSets
 import data.local.entity.SetLogEntity
 import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
+import data.local.util.WorkoutHistoryFirestoreMapping
+import data.local.util.WorkoutHistoryVisibility
 import data.remote.FirestorePaths
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -33,7 +37,10 @@ class SessionWorkoutStore internal constructor(
     private val firestore: FirebaseFirestore,
     private val fs: WorkoutFirestore,
 ) {
-    fun observeHistoricalWorkouts() = dao.observeWorkoutHistory()
+    fun observeHistoricalWorkouts(uid: String): Flow<List<WorkoutHistoryFull>> {
+        if (uid.isBlank()) return flowOf(emptyList())
+        return dao.observeCompletedWorkoutHistoryForUser(uid)
+    }
 
     fun observeHistoricalWorkoutExercise(sessionId: String) = dao.observeWorkoutHistoryExerciseList(sessionId)
 
@@ -48,8 +55,10 @@ class SessionWorkoutStore internal constructor(
                 val workoutRef = fs.historyRef(userId, sessionId)
 
                 val historyDoc = workoutRef.get().await()
-                val history =
+                val mappedHistory =
                     historyDoc.toObject(WorkoutHistoryEntity::class.java) ?: return@withContext null
+                val history =
+                    WorkoutHistoryFirestoreMapping.withCompletedFlag(mappedHistory, historyDoc.data)
 
                 val exercisesSnap = workoutRef.collection(FirestorePaths.EXERCISES).get().await()
                 val exerciseList =
@@ -74,6 +83,12 @@ class SessionWorkoutStore internal constructor(
 
     suspend fun startHistoricalWorkout(workoutName: String, workoutId: String): String {
         val newSessionId = UUID.randomUUID().toString()
+        val ownerUid =
+            FirebaseAuth
+                .getInstance()
+                .currentUser
+                ?.uid
+                ?.takeIf { it.isNotBlank() }
         dao.insertHistoricalWorkout(
             WorkoutHistoryEntity(
                 sessionId = newSessionId,
@@ -83,9 +98,19 @@ class SessionWorkoutStore internal constructor(
                 totalDuration = 0,
                 syncState = false,
                 isCompleted = false,
+                ownerUid = ownerUid,
             ),
         )
         return newSessionId
+    }
+
+    suspend fun clearLocalHistoryForLogout(uid: String) {
+        withContext(Dispatchers.IO) {
+            if (uid.isNotBlank()) {
+                dao.deleteWorkoutHistoryForUser(uid)
+            }
+            dao.deleteUnownedWorkoutHistory()
+        }
     }
 
     suspend fun deleteHistoricalWorkoutById(sessionId: String) {
@@ -295,9 +320,15 @@ class SessionWorkoutStore internal constructor(
 
     suspend fun checkWorkoutExists(sessionId: String): WorkoutHistoryEntity? = dao.getWorkoutByIdDirect(sessionId)
 
-    suspend fun insertFullHistory(historyFull: WorkoutHistoryFull) {
+    suspend fun insertFullHistory(historyFull: WorkoutHistoryFull, ownerUid: String? = null) {
         withContext(Dispatchers.IO) {
-            dao.insertHistoricalWorkout(historyFull.workoutHistory)
+            val history =
+                if (!ownerUid.isNullOrBlank()) {
+                    historyFull.workoutHistory.copy(ownerUid = ownerUid)
+                } else {
+                    historyFull.workoutHistory
+                }
+            dao.insertHistoricalWorkout(history)
 
             historyFull.exerciseWithSets.forEach { exerciseWith ->
                 val newLogId = dao.insertHistoricalExercise(exerciseWith.exerciseLog)
@@ -305,6 +336,52 @@ class SessionWorkoutStore internal constructor(
                 exerciseWith.setLogs.forEach { setLog ->
                     dao.insertHistoricalSet(setLog.copy(logOwnerId = newLogId))
                 }
+            }
+        }
+    }
+
+    /**
+     * Inserts a cloud session for [ownerUid], or claims a leftover local row with the
+     * same sessionId when it is unowned or already belongs to this user.
+     */
+    suspend fun restoreHistorySession(historyFull: WorkoutHistoryFull, ownerUid: String) {
+        if (ownerUid.isBlank()) return
+        withContext(Dispatchers.IO) {
+            val sessionId = historyFull.workoutHistory.sessionId
+            val existing = dao.getWorkoutByIdDirect(sessionId)
+            if (existing == null) {
+                insertFullHistory(historyFull, ownerUid)
+            } else {
+                claimLocalHistorySession(
+                    sessionId = sessionId,
+                    ownerUid = ownerUid,
+                    cloudHistory = historyFull.workoutHistory,
+                )
+            }
+        }
+    }
+
+    suspend fun claimLocalHistorySession(
+        sessionId: String,
+        ownerUid: String,
+        cloudHistory: WorkoutHistoryEntity? = null,
+    ) {
+        if (sessionId.isBlank() || ownerUid.isBlank()) return
+        withContext(Dispatchers.IO) {
+            val existing = dao.getWorkoutByIdDirect(sessionId) ?: return@withContext
+            if (!WorkoutHistoryVisibility.canClaimLocalSession(existing.ownerUid, ownerUid)) {
+                return@withContext
+            }
+            if (cloudHistory != null) {
+                dao.claimAndRefreshWorkoutHistoryForUser(
+                    sessionId = sessionId,
+                    uid = ownerUid,
+                    isCompleted = cloudHistory.isCompleted,
+                    duration = cloudHistory.totalDuration,
+                    dateTimestamp = cloudHistory.dateTimestamp,
+                )
+            } else {
+                dao.claimWorkoutHistoryForUser(sessionId, ownerUid)
             }
         }
     }

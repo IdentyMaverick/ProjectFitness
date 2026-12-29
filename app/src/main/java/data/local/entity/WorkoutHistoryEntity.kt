@@ -6,6 +6,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.PrimaryKey
 import androidx.room.Relation
+import com.google.firebase.firestore.PropertyName
 import java.util.UUID
 
 /** Completed or in-progress session. Room table `workout_history`. Not a template. */
@@ -18,6 +19,9 @@ data class WorkoutHistoryEntity(
     val dateTimestamp: Long = System.currentTimeMillis(),
     val totalDuration: Long = 0,
     val syncState: Boolean = false,
+    // Firestore JavaBean mapping stores Kotlin isCompleted as "completed".
+    @get:PropertyName("completed")
+    @field:PropertyName("completed")
     val isCompleted: Boolean = false,
     val ownerUid: String? = null,
 )

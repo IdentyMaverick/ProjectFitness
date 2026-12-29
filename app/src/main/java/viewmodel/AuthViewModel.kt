@@ -7,19 +7,23 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.messaging.FirebaseMessaging
 import com.grozzbear.R
 import com.grozzbear.projectfitness.data.local.repository.WorkoutRepository
 import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
+import data.local.util.WorkoutHistoryFirestoreMapping
 import data.remote.AuthRepository
 import data.remote.FirestorePaths
 import data.remote.UserProfile
 import data.remote.UserRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -34,7 +38,17 @@ class AuthViewModel(
     val registerState: StateFlow<RegisterUiState> = _registerState
     val loginState: StateFlow<LoginUiState> = _loginState
     val resetUiState: StateFlow<ResetUiState> = _resetUiState
-    val allHistoricalWorkouts = repo.sessions.observeHistoricalWorkouts()
+    private val signedInUid = MutableStateFlow(authRepository.currentUid.orEmpty())
+    private val authStateListener =
+        FirebaseAuth.AuthStateListener { auth ->
+            signedInUid.value = auth.currentUser?.uid.orEmpty()
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allHistoricalWorkouts =
+        signedInUid.flatMapLatest { uid ->
+            repo.sessions.observeHistoricalWorkouts(uid)
+        }
     private val _totalWorkoutNumber = MutableStateFlow(0L)
     val totalWorkoutNumber: StateFlow<Long> = _totalWorkoutNumber
     private val _totalLiftedWeight = MutableStateFlow(0F)
@@ -43,6 +57,15 @@ class AuthViewModel(
     val totalSpentTime: StateFlow<Long> = _totalSpentTime
     private val _target = MutableStateFlow(UserStats(0, 0f, 0L))
     val target: StateFlow<UserStats> = _target
+
+    init {
+        FirebaseAuth.getInstance().addAuthStateListener(authStateListener)
+    }
+
+    override fun onCleared() {
+        FirebaseAuth.getInstance().removeAuthStateListener(authStateListener)
+        super.onCleared()
+    }
 
     fun resetDisplayedStats() {
         _totalWorkoutNumber.value = 0L
@@ -181,6 +204,12 @@ class AuthViewModel(
                     Log.w("Auth", "Failed to set offline status", e)
                 }
             }
+            try {
+                repo.sessions.clearLocalHistoryForLogout(uid.orEmpty())
+            } catch (e: Exception) {
+                Log.w("Auth", "Failed to clear local workout history", e)
+            }
+            signedInUid.value = ""
             authRepository.logout()
         }
     }
@@ -248,16 +277,33 @@ class AuthViewModel(
                         .await()
 
                 for (document in result) {
-                    val workout = document.toObject(WorkoutHistoryEntity::class.java) ?: continue
-
-                    val existingRoomWorkout = repo.sessions.checkWorkoutExists(workout.sessionId)
+                    val mappedWorkout = document.toObject(WorkoutHistoryEntity::class.java) ?: continue
+                    val workout =
+                        WorkoutHistoryFirestoreMapping.withCompletedFlag(mappedWorkout, document.data)
+                    val sessionId = workout.sessionId.ifBlank { document.id }
+                    val existingRoomWorkout = repo.sessions.checkWorkoutExists(sessionId)
 
                     if (existingRoomWorkout == null) {
                         val fullData = repo.sessions.fetchOtherUserWorkoutDetails(userId, document.id)
-
                         fullData?.let {
-                            repo.sessions.insertFullHistory(it)
+                            repo.sessions.restoreHistorySession(
+                                it.copy(
+                                    workoutHistory =
+                                        it.workoutHistory.copy(
+                                            sessionId = sessionId,
+                                            ownerUid = userId,
+                                            isCompleted = workout.isCompleted,
+                                        ),
+                                ),
+                                userId,
+                            )
                         }
+                    } else {
+                        repo.sessions.claimLocalHistorySession(
+                            sessionId = sessionId,
+                            ownerUid = userId,
+                            cloudHistory = workout.copy(sessionId = sessionId, ownerUid = userId),
+                        )
                     }
                 }
             } catch (e: Exception) {
@@ -296,8 +342,10 @@ class AuthViewModel(
 
         val uniqueDaysActive =
             workout
-                .filter { it.workoutHistory.dateTimestamp > thirtyDaysAgo }
-                .map {
+                .filter {
+                    it.workoutHistory.isCompleted &&
+                        it.workoutHistory.dateTimestamp > thirtyDaysAgo
+                }.map {
                     val sdf = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.getDefault())
                     sdf.format(java.util.Date(it.workoutHistory.dateTimestamp))
                 }.distinct()

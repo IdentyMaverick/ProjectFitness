@@ -77,11 +77,57 @@ interface WorkoutDao {
     fun observeWorkoutHistoryExerciseList(sessionId: String): WorkoutHistoryFull
 
     @Transaction
-    @Query("SELECT * FROM workout_history ORDER BY dateTimestamp DESC")
-    fun observeWorkoutHistory(): Flow<List<WorkoutHistoryFull>>
+    @Query(
+        """
+        SELECT * FROM workout_history
+        WHERE ownerUid = :uid AND isCompleted = 1
+        ORDER BY dateTimestamp DESC
+        """,
+    )
+    fun observeCompletedWorkoutHistoryForUser(uid: String): Flow<List<WorkoutHistoryFull>>
 
-    @Query("SELECT * FROM workout_history WHERE ownerUid = :uid")
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM workout_history
+        WHERE ownerUid = :uid AND isCompleted = 1
+        ORDER BY dateTimestamp DESC
+        """,
+    )
     fun observeWorkoutHistoryOther(uid: String): Flow<List<WorkoutHistoryFull>>
+
+    @Query(
+        """
+        UPDATE workout_history
+        SET ownerUid = :uid
+        WHERE sessionId = :sessionId AND (ownerUid IS NULL OR ownerUid = '' OR ownerUid = :uid)
+        """,
+    )
+    suspend fun claimWorkoutHistoryForUser(sessionId: String, uid: String)
+
+    @Query(
+        """
+        UPDATE workout_history
+        SET ownerUid = :uid,
+            isCompleted = CASE WHEN :isCompleted = 1 THEN 1 ELSE isCompleted END,
+            totalDuration = CASE WHEN :isCompleted = 1 THEN :duration ELSE totalDuration END,
+            dateTimestamp = CASE WHEN :isCompleted = 1 THEN :dateTimestamp ELSE dateTimestamp END
+        WHERE sessionId = :sessionId AND (ownerUid IS NULL OR ownerUid = '' OR ownerUid = :uid)
+        """,
+    )
+    suspend fun claimAndRefreshWorkoutHistoryForUser(
+        sessionId: String,
+        uid: String,
+        isCompleted: Boolean,
+        duration: Long,
+        dateTimestamp: Long,
+    )
+
+    @Query("DELETE FROM workout_history WHERE ownerUid = :uid")
+    suspend fun deleteWorkoutHistoryForUser(uid: String)
+
+    @Query("DELETE FROM workout_history WHERE ownerUid IS NULL OR ownerUid = ''")
+    suspend fun deleteUnownedWorkoutHistory()
 
     @Transaction
     @Query("SELECT * FROM workout_history WHERE sessionId = :sessionId")
