@@ -132,8 +132,8 @@ fun Profile(
     val getTotalSpentTime by authViewModel.totalSpentTime.collectAsState()
     val consistencyScore = authViewModel.calculateConsistency(allHistoricalWorkouts)
 
-    LaunchedEffect(allHistoricalWorkouts.isEmpty(), uid) {
-        if (allHistoricalWorkouts.isEmpty()) {
+    LaunchedEffect(uid) {
+        if (uid.isNotBlank()) {
             authViewModel.syncWorkoutsFromFirebase(uid)
         }
     }
