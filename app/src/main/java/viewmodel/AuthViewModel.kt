@@ -14,6 +14,7 @@ import com.grozzbear.R
 import com.grozzbear.projectfitness.data.local.repository.WorkoutRepository
 import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
+import data.local.util.WorkoutHistoryFirestoreMapping
 import data.remote.AuthRepository
 import data.remote.FirestorePaths
 import data.remote.UserProfile
@@ -276,7 +277,9 @@ class AuthViewModel(
                         .await()
 
                 for (document in result) {
-                    val workout = document.toObject(WorkoutHistoryEntity::class.java) ?: continue
+                    val mappedWorkout = document.toObject(WorkoutHistoryEntity::class.java) ?: continue
+                    val workout =
+                        WorkoutHistoryFirestoreMapping.withCompletedFlag(mappedWorkout, document.data)
                     val sessionId = workout.sessionId.ifBlank { document.id }
                     val existingRoomWorkout = repo.sessions.checkWorkoutExists(sessionId)
 
@@ -289,13 +292,18 @@ class AuthViewModel(
                                         it.workoutHistory.copy(
                                             sessionId = sessionId,
                                             ownerUid = userId,
+                                            isCompleted = workout.isCompleted,
                                         ),
                                 ),
                                 userId,
                             )
                         }
                     } else {
-                        repo.sessions.claimLocalHistorySession(sessionId, userId)
+                        repo.sessions.claimLocalHistorySession(
+                            sessionId = sessionId,
+                            ownerUid = userId,
+                            cloudHistory = workout.copy(sessionId = sessionId, ownerUid = userId),
+                        )
                     }
                 }
             } catch (e: Exception) {

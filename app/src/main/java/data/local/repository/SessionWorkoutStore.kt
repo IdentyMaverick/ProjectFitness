@@ -12,6 +12,7 @@ import data.local.entity.ExerciseLogWithSets
 import data.local.entity.SetLogEntity
 import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
+import data.local.util.WorkoutHistoryFirestoreMapping
 import data.local.util.WorkoutHistoryVisibility
 import data.remote.FirestorePaths
 import java.util.UUID
@@ -54,8 +55,10 @@ class SessionWorkoutStore internal constructor(
                 val workoutRef = fs.historyRef(userId, sessionId)
 
                 val historyDoc = workoutRef.get().await()
-                val history =
+                val mappedHistory =
                     historyDoc.toObject(WorkoutHistoryEntity::class.java) ?: return@withContext null
+                val history =
+                    WorkoutHistoryFirestoreMapping.withCompletedFlag(mappedHistory, historyDoc.data)
 
                 val exercisesSnap = workoutRef.collection(FirestorePaths.EXERCISES).get().await()
                 val exerciseList =
@@ -349,16 +352,35 @@ class SessionWorkoutStore internal constructor(
             if (existing == null) {
                 insertFullHistory(historyFull, ownerUid)
             } else {
-                claimLocalHistorySession(sessionId, ownerUid)
+                claimLocalHistorySession(
+                    sessionId = sessionId,
+                    ownerUid = ownerUid,
+                    cloudHistory = historyFull.workoutHistory,
+                )
             }
         }
     }
 
-    suspend fun claimLocalHistorySession(sessionId: String, ownerUid: String) {
+    suspend fun claimLocalHistorySession(
+        sessionId: String,
+        ownerUid: String,
+        cloudHistory: WorkoutHistoryEntity? = null,
+    ) {
         if (sessionId.isBlank() || ownerUid.isBlank()) return
         withContext(Dispatchers.IO) {
             val existing = dao.getWorkoutByIdDirect(sessionId) ?: return@withContext
-            if (WorkoutHistoryVisibility.canClaimLocalSession(existing.ownerUid, ownerUid)) {
+            if (!WorkoutHistoryVisibility.canClaimLocalSession(existing.ownerUid, ownerUid)) {
+                return@withContext
+            }
+            if (cloudHistory != null) {
+                dao.claimAndRefreshWorkoutHistoryForUser(
+                    sessionId = sessionId,
+                    uid = ownerUid,
+                    isCompleted = cloudHistory.isCompleted,
+                    duration = cloudHistory.totalDuration,
+                    dateTimestamp = cloudHistory.dateTimestamp,
+                )
+            } else {
                 dao.claimWorkoutHistoryForUser(sessionId, ownerUid)
             }
         }

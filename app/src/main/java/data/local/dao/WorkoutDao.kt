@@ -105,6 +105,24 @@ interface WorkoutDao {
     )
     suspend fun claimWorkoutHistoryForUser(sessionId: String, uid: String)
 
+    @Query(
+        """
+        UPDATE workout_history
+        SET ownerUid = :uid,
+            isCompleted = CASE WHEN :isCompleted = 1 THEN 1 ELSE isCompleted END,
+            totalDuration = CASE WHEN :isCompleted = 1 THEN :duration ELSE totalDuration END,
+            dateTimestamp = CASE WHEN :isCompleted = 1 THEN :dateTimestamp ELSE dateTimestamp END
+        WHERE sessionId = :sessionId AND (ownerUid IS NULL OR ownerUid = '' OR ownerUid = :uid)
+        """,
+    )
+    suspend fun claimAndRefreshWorkoutHistoryForUser(
+        sessionId: String,
+        uid: String,
+        isCompleted: Boolean,
+        duration: Long,
+        dateTimestamp: Long,
+    )
+
     @Query("DELETE FROM workout_history WHERE ownerUid = :uid")
     suspend fun deleteWorkoutHistoryForUser(uid: String)
 
