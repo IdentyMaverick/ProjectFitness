@@ -10,6 +10,7 @@ import com.grozzbear.projectfitness.data.local.entity.SetEntity
 import com.grozzbear.projectfitness.data.local.entity.WorkoutEntity
 import com.grozzbear.projectfitness.data.local.entity.WorkoutExerciseEntity
 import data.local.util.SeededWorkouts
+import data.local.util.TemplateExerciseFirestoreMapping
 import data.remote.FirestorePaths
 import java.util.UUID
 import kotlinx.coroutines.flow.first
@@ -378,17 +379,10 @@ class TemplateWorkoutStore internal constructor(
 
                 val remoteExercises =
                     exerciseSnap.documents.map { doc ->
-                        val ownerIdFromFirebase =
-                            doc.getString("workoutId")
-                                ?: doc.getString("workoutOwnerId")
-                                ?: ""
-
-                        WorkoutExerciseEntity(
+                        TemplateExerciseFirestoreMapping.fromDocument(
                             exerciseId = doc.id,
-                            workoutOwnerId = ownerIdFromFirebase,
-                            exerciseName = doc.getString("exerciseName") ?: "",
-                            catalogExerciseId = doc.getString("catalogExerciseId"),
-                            orderIndex = doc.getLong("orderIndex")?.toInt() ?: 0,
+                            workoutId = workout.workoutId,
+                            data = doc.data,
                         )
                     }
 
