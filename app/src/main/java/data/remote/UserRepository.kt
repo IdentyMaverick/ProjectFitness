@@ -13,7 +13,7 @@ class UserRepository(private val firestore: FirebaseFirestore = FirebaseFirestor
     suspend fun createUserProfile(uid: String, profile: UserProfile) {
         if (!isUsableUid(uid)) return
         firestore
-            .collection("googlecloudusers")
+            .collection(FirestorePaths.USERS)
             .document(uid)
             .set(profile)
             .await()
@@ -23,7 +23,7 @@ class UserRepository(private val firestore: FirebaseFirestore = FirebaseFirestor
         if (!isUsableUid(uid)) return null
         val doc =
             firestore
-                .collection("googlecloudusers")
+                .collection(FirestorePaths.USERS)
                 .document(uid)
                 .get()
                 .await()
@@ -33,7 +33,7 @@ class UserRepository(private val firestore: FirebaseFirestore = FirebaseFirestor
     suspend fun setUserOnline(uid: String, isOnline: Boolean) {
         if (!isUsableUid(uid)) return
         firestore
-            .collection("googlecloudusers")
+            .collection(FirestorePaths.USERS)
             .document(uid)
             .update("isOnline", isOnline)
             .await()
@@ -42,7 +42,7 @@ class UserRepository(private val firestore: FirebaseFirestore = FirebaseFirestor
     suspend fun updatePhotoUrl(uid: String, url: String) {
         if (!isUsableUid(uid)) return
         firestore
-            .collection("googlecloudusers")
+            .collection(FirestorePaths.USERS)
             .document(uid)
             .update("userPhotoUri", url)
             .await()
@@ -58,7 +58,7 @@ class UserRepository(private val firestore: FirebaseFirestore = FirebaseFirestor
     ) {
         if (!isUsableUid(uid)) return
         firestore
-            .collection("googlecloudusers")
+            .collection(FirestorePaths.USERS)
             .document(uid)
             .update(
                 "first",
@@ -86,7 +86,7 @@ class UserRepository(private val firestore: FirebaseFirestore = FirebaseFirestor
                 )
 
             db
-                .collection("googlecloudidea")
+                .collection(FirestorePaths.IDEAS)
                 .add(updateUserIdea)
                 .addOnFailureListener { e ->
                     Log.e("Idea", "Error adding idea", e)
