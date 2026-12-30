@@ -167,6 +167,21 @@ interface WorkoutDao {
     @Query("SELECT * FROM workout WHERE ownerUid = :uid")
     fun observeMyWorkouts(uid: String): Flow<List<WorkoutEntity>>
 
+    @Query("SELECT * FROM workout WHERE ownerUid = :uid")
+    suspend fun getWorkoutsForOwner(uid: String): List<WorkoutEntity>
+
+    @Query("SELECT * FROM exercise WHERE workoutOwnerId = :workoutId")
+    suspend fun getExercisesForWorkout(workoutId: String): List<WorkoutExerciseEntity>
+
+    @Query("SELECT * FROM exercise_set WHERE exerciseOwnerId = :exerciseId")
+    suspend fun getSetsForExercise(exerciseId: String): List<SetEntity>
+
+    @Query("DELETE FROM exercise_set WHERE setId IN (:setIds)")
+    suspend fun deleteSetsByIds(setIds: List<String>)
+
+    @Query("DELETE FROM exercise WHERE exerciseId IN (:exerciseIds)")
+    suspend fun deleteExercisesByIds(exerciseIds: List<String>)
+
     @Query("DELETE FROM exercise WHERE exerciseId = :exerciseId")
     suspend fun deleteSelectedExercise(exerciseId: String)
 
