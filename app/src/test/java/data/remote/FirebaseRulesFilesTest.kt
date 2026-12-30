@@ -33,6 +33,16 @@ class FirebaseRulesFilesTest {
         val json = readRepoFile("firebase.json")
         assertTrue(json.contains("\"rules\": \"firestore.rules\""))
         assertTrue(json.contains("\"rules\": \"storage.rules\""))
+        assertTrue(json.contains("\"indexes\": \"firestore.indexes.json\""))
+    }
+
+    @Test
+    fun firestoreIndexesCoverVerifiedLeaderboardQuery() {
+        val indexes = readRepoFile("firestore.indexes.json")
+        assertTrue(indexes.contains("googlecloudleaderboard"))
+        assertTrue(indexes.contains("verificationStatus"))
+        assertTrue(indexes.contains("exerciseName"))
+        assertTrue(indexes.contains("\"weight\""))
     }
 
     private fun readRepoFile(name: String): String {

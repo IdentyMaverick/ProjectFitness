@@ -12,6 +12,7 @@ import data.local.entity.ExerciseLogWithSets
 import data.local.entity.SetLogEntity
 import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
+import data.local.util.LiftedVolume
 import data.local.util.WorkoutHistoryFirestoreMapping
 import data.local.util.WorkoutHistoryVisibility
 import data.remote.FirestorePaths
@@ -294,9 +295,12 @@ class SessionWorkoutStore internal constructor(
                     val setSnapshot = fs.loadSetDocuments(exerciseDoc.reference)
 
                     for (setDoc in setSnapshot.documents) {
-                        val weight = (setDoc.get("weight") as? Number)?.toDouble() ?: 0.0
-                        val reps = (setDoc.get("reps") as? Number)?.toDouble() ?: 0.0
-                        totalWeight += (weight * reps)
+                        totalWeight =
+                            LiftedVolume.addSet(
+                                totalWeight,
+                                setDoc.get("weight") as? Number,
+                                setDoc.get("reps") as? Number,
+                            )
                     }
                 }
             }

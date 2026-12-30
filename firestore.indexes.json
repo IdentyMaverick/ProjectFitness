@@ -1,0 +1,14 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "googlecloudleaderboard",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "exerciseName", "order": "ASCENDING" },
+        { "fieldPath": "verificationStatus", "order": "ASCENDING" },
+        { "fieldPath": "weight", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

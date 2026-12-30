@@ -9,6 +9,7 @@ import com.grozzbear.projectfitness.data.local.dao.WorkoutDao
 import com.grozzbear.projectfitness.data.local.entity.SetEntity
 import com.grozzbear.projectfitness.data.local.entity.WorkoutEntity
 import com.grozzbear.projectfitness.data.local.entity.WorkoutExerciseEntity
+import data.local.util.SeededWorkouts
 import data.remote.FirestorePaths
 import java.util.UUID
 import kotlinx.coroutines.flow.first
@@ -255,6 +256,7 @@ class TemplateWorkoutStore internal constructor(
 
     suspend fun seedDefaultsIfEmpty() {
         dao.migrateChallengeSpelling()
+        dao.relabelSeededPullChallenge()
         if (workoutCount() > 0) return
 
         val pushId = "push"
@@ -295,11 +297,11 @@ class TemplateWorkoutStore internal constructor(
         addSet(UUID.randomUUID().toString(), ohpId, 10, 22.5f, setIndex = 1)
         addSet(UUID.randomUUID().toString(), ohpId, 8, 25f, setIndex = 2)
 
-        val pullId = "pull"
+        val pullId = SeededWorkouts.PULL_ID
         createWorkout(
             pullId,
-            "Pull Challenge",
-            "coach",
+            SeededWorkouts.PULL_NAME,
+            SeededWorkouts.PULL_TYPE,
             4,
             null,
             false,
