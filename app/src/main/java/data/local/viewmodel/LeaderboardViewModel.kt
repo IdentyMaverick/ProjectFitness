@@ -8,6 +8,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.storage.FirebaseStorage
 import com.grozzbear.projectfitness.data.local.repository.WorkoutRepository
+import data.remote.FirebaseWriteAccess
 import data.remote.FirestorePaths
 import data.remote.LeaderboardEntry
 import java.util.UUID
@@ -48,16 +49,25 @@ class LeaderboardViewModel(val repository: WorkoutRepository, requireNotNull: Pr
             }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     fun uploadPrProof(uri: android.net.Uri, userId: String, exerciseName: String, weight: Double, nickname: String) {
-        if (userId.isBlank()) return
+        val signedInUid =
+            FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
+                ?: return
+        if (!FirebaseWriteAccess.canUploadProof(signedInUid, userId)) return
+        if (exerciseName.isBlank()) return
         viewModelScope.launch {
             val storageRef = FirebaseStorage.getInstance().reference
-            val fileName = "proofs/${userId}_${exerciseName}_${UUID.randomUUID()}.mp4"
+            val fileName =
+                FirebaseWriteAccess.proofStoragePath(
+                    signedInUid,
+                    exerciseName,
+                    UUID.randomUUID().toString(),
+                )
             val proofRef = storageRef.child(fileName)
 
             try {
                 proofRef.putFile(uri).await()
                 val downloadUrl = proofRef.downloadUrl.await().toString()
-                updateFirestoreProof(userId, exerciseName, downloadUrl, weight, nickname)
+                updateFirestoreProof(signedInUid, exerciseName, downloadUrl, weight, nickname)
             } catch (e: Exception) {
                 Log.e("Leaderboard", "Proof upload failed", e)
             }
@@ -72,21 +82,22 @@ class LeaderboardViewModel(val repository: WorkoutRepository, requireNotNull: Pr
         nickname: String,
     ) {
         val db = FirebaseFirestore.getInstance()
+        val docRef =
+            db
+                .collection(FirestorePaths.LEADERBOARD)
+                .document(FirebaseWriteAccess.leaderboardDocumentId(userId, exercise))
+        val existing = docRef.get().await()
+        val payload =
+            FirebaseWriteAccess.proofLeaderboardPayload(
+                signedInUid = userId,
+                exerciseName = exercise,
+                proofUrl = url,
+                nickname = nickname,
+                submittedWeight = weight,
+                existingWeight = if (existing.exists()) existing.getDouble("weight") else null,
+            ) ?: return
 
-        db
-            .collection(FirestorePaths.LEADERBOARD)
-            .document("${userId}_$exercise")
-            .set(
-                mapOf(
-                    "userId" to userId,
-                    "userName" to nickname,
-                    "exerciseName" to exercise,
-                    "proofUrl" to url,
-                    "verificationStatus" to "pendent",
-                    "weight" to weight,
-                ),
-                SetOptions.merge(),
-            ).await()
+        docRef.set(payload, SetOptions.merge()).await()
     }
 
     fun fetchLeaderboard(exerciseName: String) {

@@ -1,0 +1,180 @@
+rules_version = '2';
+
+// Grozz / ProjectFitness Firestore rules.
+// These files are owned by the repo. They are not deployed by CI.
+// A live deploy needs a separate, explicit approval.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function userDoc() {
+      return /databases/$(database)/documents/googlecloudusers/$(request.auth.uid);
+    }
+
+    function signedInNickname() {
+      return get(userDoc()).data.nickname;
+    }
+
+    function workoutPath(workoutId) {
+      return /databases/$(database)/documents/googlecloudworkouts/$(workoutId);
+    }
+
+    function workoutOwnedByCaller(workoutId) {
+      return signedIn() && (
+        (exists(workoutPath(workoutId))
+          && get(workoutPath(workoutId)).data.ownerUid == request.auth.uid)
+        || (existsAfter(workoutPath(workoutId))
+          && getAfter(workoutPath(workoutId)).data.ownerUid == request.auth.uid)
+      );
+    }
+
+    function leaderboardDocId(entryId) {
+      return entryId == request.auth.uid + '_' + request.resource.data.exerciseName;
+    }
+
+    function validLeaderboardWrite() {
+      return signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.exerciseName is string
+        && request.resource.data.exerciseName.size() > 0
+        && request.resource.data.weight is number
+        && request.resource.data.weight > 0
+        && request.resource.data.verificationStatus in ['notVerified', 'pendent', 'verified'];
+    }
+
+    function leaderboardStatusAllowedOnUpdate() {
+      return request.resource.data.verificationStatus != 'verified'
+        || resource.data.verificationStatus == 'verified';
+    }
+
+    match /googlecloudusers/{userId} {
+      allow read: if signedIn();
+      allow create: if isOwner(userId)
+        && !('password' in request.resource.data);
+      allow update: if isOwner(userId)
+        && !('password' in request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /googlecloudworkouts/{sessionId} {
+        allow read: if signedIn();
+        allow write: if isOwner(userId);
+
+        match /googlecloudexercises/{exerciseId} {
+          allow read: if signedIn();
+          allow write: if isOwner(userId);
+
+          match /googlecloudsets/{setId} {
+            allow read: if signedIn();
+            allow write: if isOwner(userId);
+          }
+
+          match /sets/{setId} {
+            allow read: if signedIn();
+            allow write: if isOwner(userId);
+          }
+        }
+      }
+
+      match /notifications/{notificationId} {
+        allow read: if isOwner(userId);
+        // Follow alerts are written onto the followed user's inbox.
+        // The writer must stamp their own uid and may only create an unread Follow notice.
+        allow create: if signedIn()
+          && request.auth.uid != userId
+          && request.resource.data.keys().hasOnly(['title', 'message', 'isRead', 'time', 'fromUid'])
+          && request.resource.data.title == 'Follow'
+          && request.resource.data.message is string
+          && request.resource.data.message.size() > 0
+          && request.resource.data.message.size() < 200
+          && request.resource.data.isRead == false
+          && request.resource.data.fromUid == request.auth.uid
+          && request.resource.data.time is number;
+        allow update: if isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+          && request.resource.data.isRead == true;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /googlecloudworkouts/{workoutId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if signedIn()
+        && resource.data.ownerUid == request.auth.uid;
+
+      match /googlecloudexercises/{exerciseId} {
+        allow read: if signedIn();
+        allow write: if workoutOwnedByCaller(workoutId);
+
+        match /googlecloudsets/{setId} {
+          allow read: if signedIn();
+          allow write: if workoutOwnedByCaller(workoutId);
+        }
+
+        match /sets/{setId} {
+          allow read: if signedIn();
+          allow write: if workoutOwnedByCaller(workoutId);
+        }
+      }
+    }
+
+    match /googlecloud/{exerciseId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /googlecloudleaderboard/{entryId} {
+      allow read: if signedIn();
+      allow create: if validLeaderboardWrite()
+        && leaderboardDocId(entryId)
+        && request.resource.data.verificationStatus in ['notVerified', 'pendent'];
+      allow update: if validLeaderboardWrite()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.exerciseName == resource.data.exerciseName
+        && request.resource.data.weight >= resource.data.weight
+        && leaderboardStatusAllowedOnUpdate();
+      allow delete: if false;
+    }
+
+    match /followers/{followId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.followerUid == request.auth.uid
+        && request.resource.data.followingUid is string
+        && request.resource.data.followingUid.size() > 0
+        && request.resource.data.followingUid != request.auth.uid
+        && request.resource.data.followerId is string
+        && request.resource.data.followingId is string
+        && request.resource.data.followerId == signedInNickname()
+        && request.resource.data.followerId != request.resource.data.followingId
+        && followId == request.auth.uid + '_' + request.resource.data.followingUid;
+      allow update: if signedIn()
+        && resource.data.followerUid == request.auth.uid
+        && request.resource.data.followerUid == request.auth.uid
+        && request.resource.data.followingUid == resource.data.followingUid
+        && request.resource.data.followerId == signedInNickname();
+      allow delete: if signedIn() && (
+        resource.data.followerUid == request.auth.uid
+        || (!('followerUid' in resource.data)
+          && resource.data.followerId == signedInNickname())
+      );
+    }
+
+    match /googlecloudidea/{ideaId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid;
+      allow read, update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

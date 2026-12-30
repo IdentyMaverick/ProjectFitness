@@ -21,4 +21,7 @@ object FirestorePaths {
     const val SETS_LEGACY = "sets"
     const val CATALOG = "googlecloud"
     const val LEADERBOARD = "googlecloudleaderboard"
+    const val FOLLOWERS = "followers"
+    const val NOTIFICATIONS = "notifications"
+    const val IDEAS = "googlecloudidea"
 }

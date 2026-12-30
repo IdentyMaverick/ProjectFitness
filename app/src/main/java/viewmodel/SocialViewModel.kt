@@ -7,10 +7,12 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.Query
+import data.remote.FirebaseWriteAccess
 import data.remote.FirestorePaths
 import data.remote.FirestoreRepository
 import data.remote.User
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 @Keep
 data class NotificationModel(
@@ -43,71 +46,78 @@ class SocialViewModel(private val repository: FirestoreRepository) : ViewModel()
     }
 
     fun followUser(followerNickname: String, followingNickname: String) {
-        repository.followUser(followerNickname, followingNickname)
-
-        val db = FirebaseFirestore.getInstance()
-        db
-            .collection("googlecloudusers")
-            .whereEqualTo("nickname", followingNickname)
-            .get()
-            .addOnSuccessListener { querySnapshot ->
-                val userId = querySnapshot.documents.firstOrNull()?.id
-                if (userId != null) {
-                    val notification =
-                        hashMapOf(
-                            "title" to "Follow",
-                            "message" to "$followerNickname has followed you.",
-                            "isRead" to false,
-                            "time" to System.currentTimeMillis(),
-                        )
-
-                    db
-                        .collection("googlecloudusers")
-                        .document(userId)
-                        .collection("notifications")
-                        .add(notification)
-                }
+        viewModelScope.launch {
+            try {
+                repository.followUser(followerNickname, followingNickname)
+                writeFollowNotification(followingNickname)
+            } catch (e: Exception) {
+                Log.e("Social", "Follow failed", e)
             }
+        }
     }
 
     fun unfollowUser(followerNickname: String, followingNickname: String) {
-        repository.unfollowUser(followerNickname, followingNickname)
+        viewModelScope.launch {
+            try {
+                repository.unfollowUser(followerNickname, followingNickname)
+            } catch (e: Exception) {
+                Log.e("Social", "Unfollow failed", e)
+            }
+        }
     }
 
     fun markAllAsRead(nickname: String) {
         if (nickname.isBlank()) return
+        val signedInUid =
+            FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
+                ?: return
+        if (!FirebaseWriteAccess.canMarkNotificationsRead(signedInUid, signedInUid)) return
 
-        val db = FirebaseFirestore.getInstance()
-        db
-            .collection("googlecloudusers")
-            .whereEqualTo("nickname", nickname)
-            .get()
-            .addOnSuccessListener { snapshots ->
-                val userId = snapshots.documents.firstOrNull()?.id ?: return@addOnSuccessListener
-                val notificationsRef =
+        viewModelScope.launch {
+            val db = FirebaseFirestore.getInstance()
+            try {
+                val unreadDocs =
                     db
-                        .collection("googlecloudusers")
-                        .document(userId)
-                        .collection("notifications")
-
-                notificationsRef
-                    .whereEqualTo("isRead", false)
-                    .get()
-                    .addOnSuccessListener { unreadDocs ->
-                        if (unreadDocs.isEmpty) return@addOnSuccessListener
-                        val batch = db.batch()
-                        unreadDocs.documents.forEach { doc ->
-                            batch.update(doc.reference, "isRead", true)
-                        }
-                        batch
-                            .commit()
-                            .addOnFailureListener { e ->
-                                Log.e("Notifications", "Failed to mark as read", e)
-                            }
-                    }
-            }.addOnFailureListener { e ->
-                Log.e("Notifications", "Failed to resolve user for markAllAsRead", e)
+                        .collection(FirestorePaths.USERS)
+                        .document(signedInUid)
+                        .collection(FirestorePaths.NOTIFICATIONS)
+                        .whereEqualTo("isRead", false)
+                        .get()
+                        .await()
+                if (unreadDocs.isEmpty) return@launch
+                val batch = db.batch()
+                unreadDocs.documents.forEach { doc ->
+                    batch.update(doc.reference, "isRead", true)
+                }
+                batch.commit().await()
+            } catch (e: Exception) {
+                Log.e("Notifications", "Failed to mark as read", e)
             }
+        }
+    }
+
+    private suspend fun writeFollowNotification(followingNickname: String) {
+        val fromUid =
+            FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
+                ?: return
+        val follower = repository.getUserById(fromUid)
+        val followerNickname = follower?.nickname?.takeIf { it.isNotBlank() } ?: return
+        val target = repository.getUserByNickname(followingNickname) ?: return
+        if (target.id == fromUid) return
+        val notification =
+            FirebaseWriteAccess.followNotificationPayload(
+                fromUid = fromUid,
+                followerNickname = followerNickname,
+                time = System.currentTimeMillis(),
+            ) ?: return
+
+        FirebaseFirestore
+            .getInstance()
+            .collection(FirestorePaths.USERS)
+            .document(target.id)
+            .collection(FirestorePaths.NOTIFICATIONS)
+            .add(notification)
+            .await()
     }
 
     fun getFollowers(nickname: String): Flow<List<String>> = repository.observeFollowers(nickname)
@@ -127,61 +137,41 @@ class SocialViewModel(private val repository: FirestoreRepository) : ViewModel()
     fun getAllUsers(): Flow<List<User>> = repository.observeAllUsers()
 
     fun getNotification(nickname: String): Flow<List<NotificationModel>> = callbackFlow {
-        if (nickname.isBlank()) {
+        val signedInUid =
+            FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
+        if (signedInUid == null || nickname.isBlank()) {
             trySend(emptyList())
             awaitClose { }
             return@callbackFlow
         }
         val db = FirebaseFirestore.getInstance()
-        var notificationsRegistration: ListenerRegistration? = null
-        val userRegistration =
+        val notificationsRegistration =
             db
                 .collection(FirestorePaths.USERS)
-                .whereEqualTo("nickname", nickname)
-                .addSnapshotListener { snapshots, exception ->
-                    if (exception != null) {
-                        Log.e("Firestore", "Kullanıcı sorgusu hatası", exception)
+                .document(signedInUid)
+                .collection(FirestorePaths.NOTIFICATIONS)
+                .orderBy("time", Query.Direction.DESCENDING)
+                .addSnapshotListener { notificationSnapshots, notificationException ->
+                    if (notificationException != null) {
+                        Log.e("Firestore", "Notification Error", notificationException)
                         return@addSnapshotListener
                     }
-
-                    notificationsRegistration?.remove()
-                    notificationsRegistration = null
-
-                    val userId = snapshots?.documents?.firstOrNull()?.id
-                    if (userId == null) {
-                        trySend(emptyList())
-                        return@addSnapshotListener
-                    }
-
-                    notificationsRegistration =
-                        db
-                            .collection(FirestorePaths.USERS)
-                            .document(userId)
-                            .collection("notifications")
-                            .orderBy("time", Query.Direction.DESCENDING)
-                            .addSnapshotListener { notificationSnapshots, notificationException ->
-                                if (notificationException != null) {
-                                    Log.e("Firestore", "Notification Error", notificationException)
-                                    return@addSnapshotListener
-                                }
-                                val list =
-                                    notificationSnapshots?.documents?.mapNotNull { doc ->
-                                        // Read isRead from the document explicitly — Kotlin Boolean
-                                        // "isRead" often fails to map via toObject alone.
-                                        NotificationModel(
-                                            id = doc.id,
-                                            title = doc.getString("title").orEmpty(),
-                                            message = doc.getString("message").orEmpty(),
-                                            isRead = doc.getBoolean("isRead") ?: false,
-                                            time = doc.getLong("time") ?: 0L,
-                                        )
-                                    } ?: emptyList()
-                                trySend(list)
-                            }
+                    val list =
+                        notificationSnapshots?.documents?.mapNotNull { doc ->
+                            // Read isRead from the document explicitly — Kotlin Boolean
+                            // "isRead" often fails to map via toObject alone.
+                            NotificationModel(
+                                id = doc.id,
+                                title = doc.getString("title").orEmpty(),
+                                message = doc.getString("message").orEmpty(),
+                                isRead = doc.getBoolean("isRead") ?: false,
+                                time = doc.getLong("time") ?: 0L,
+                            )
+                        } ?: emptyList()
+                    trySend(list)
                 }
         awaitClose {
-            notificationsRegistration?.remove()
-            userRegistration.remove()
+            notificationsRegistration.remove()
         }
     }
 }

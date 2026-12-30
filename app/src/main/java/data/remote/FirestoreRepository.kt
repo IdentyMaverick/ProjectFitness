@@ -3,6 +3,7 @@ package data.remote
 import android.annotation.SuppressLint
 import android.util.Log
 import androidx.annotation.Keep
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -23,27 +24,71 @@ data class User(
 }
 
 @Keep
-data class Follow(val followerId: String = "", val followingId: String = "")
+data class Follow(
+    val followerId: String = "",
+    val followingId: String = "",
+    val followerUid: String = "",
+    val followingUid: String = "",
+)
 
 class FirestoreRepository {
     val firestore = FirebaseFirestore.getInstance()
 
-    fun followUser(followerNickname: String, followingNickname: String) {
-        val follow = Follow(followerNickname, followingNickname)
-        firestore.collection("followers").add(follow)
+    suspend fun followUser(followerNickname: String, followingNickname: String) {
+        val followerUid =
+            FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
+                ?: return
+        val ownNickname = currentNickname(followerUid) ?: followerNickname
+        val target = getUserByNickname(followingNickname) ?: return
+        val payload =
+            FirebaseWriteAccess.followPayload(
+                followerUid = followerUid,
+                followingUid = target.id,
+                followerNickname = ownNickname,
+                followingNickname = target.nickname.ifBlank { followingNickname },
+            ) ?: return
+        firestore
+            .collection(FirestorePaths.FOLLOWERS)
+            .document(FirebaseWriteAccess.followDocumentId(followerUid, target.id))
+            .set(payload)
+            .await()
     }
 
-    fun unfollowUser(followerNickname: String, followingNickname: String) {
-        firestore
-            .collection("followers")
-            .whereEqualTo("followerId", followerNickname)
-            .whereEqualTo("followingId", followingNickname)
-            .get()
-            .addOnSuccessListener { documents ->
-                for (document in documents) {
-                    firestore.collection("followers").document(document.id).delete()
-                }
+    suspend fun unfollowUser(followerNickname: String, followingNickname: String) {
+        val followerUid =
+            FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
+                ?: return
+        val ownNickname = currentNickname(followerUid) ?: followerNickname
+        val target = getUserByNickname(followingNickname)
+        if (target != null) {
+            firestore
+                .collection(FirestorePaths.FOLLOWERS)
+                .document(FirebaseWriteAccess.followDocumentId(followerUid, target.id))
+                .delete()
+                .await()
+        }
+
+        val documents =
+            firestore
+                .collection(FirestorePaths.FOLLOWERS)
+                .whereEqualTo("followerId", ownNickname)
+                .whereEqualTo("followingId", followingNickname)
+                .get()
+                .await()
+        for (document in documents) {
+            val followerDocUid = document.getString("followerUid")
+            val followerDocNickname = document.getString("followerId").orEmpty()
+            if (
+                FirebaseWriteAccess.canDeleteFollow(
+                    signedInUid = followerUid,
+                    signedInNickname = ownNickname,
+                    followerUid = followerDocUid,
+                    followerNickname = followerDocNickname,
+                )
+            ) {
+                firestore.collection(FirestorePaths.FOLLOWERS).document(document.id).delete().await()
             }
+        }
     }
 
     fun observeFollowers(nickname: String): Flow<List<String>> = callbackFlow {
@@ -54,7 +99,7 @@ class FirestoreRepository {
         }
         val registration =
             firestore
-                .collection("followers")
+                .collection(FirestorePaths.FOLLOWERS)
                 .whereEqualTo("followingId", nickname)
                 .addSnapshotListener { snapshots, e ->
                     if (e != null || snapshots == null) {
@@ -74,7 +119,7 @@ class FirestoreRepository {
         }
         val registration =
             firestore
-                .collection("followers")
+                .collection(FirestorePaths.FOLLOWERS)
                 .whereEqualTo("followerId", nickname)
                 .addSnapshotListener { snapshots, e ->
                     if (e != null || snapshots == null) {
@@ -130,7 +175,7 @@ class FirestoreRepository {
     fun observeAllUsers(): Flow<List<User>> = callbackFlow {
         val registration =
             firestore
-                .collection("googlecloudusers")
+                .collection(FirestorePaths.USERS)
                 .addSnapshotListener { snapshot, exception ->
                     if (exception != null) {
                         Log.e("Firestore", "Users listener error", exception)
@@ -143,5 +188,10 @@ class FirestoreRepository {
                     trySend(users)
                 }
         awaitClose { registration.remove() }
+    }
+
+    private suspend fun currentNickname(uid: String): String? {
+        val profile = getUserById(uid) ?: return null
+        return profile.nickname.takeIf { it.isNotBlank() }
     }
 }

@@ -3,9 +3,11 @@ package viewmodel
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseAuth
 import com.grozzbear.projectfitness.data.local.repository.WorkoutRepository
 import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
+import data.remote.FirebaseWriteAccess
 import data.remote.StorageRepository
 import data.remote.UserProfile
 import data.remote.UserRepository
@@ -69,10 +71,14 @@ class ProfileViewModel(
     fun changePhoto(uid: String, uri: Uri) {
         viewModelScope.launch {
             try {
-                val url = storageRepository.uploadProfilePhoto(uid, uri) // Upload
-                userRepository.updatePhotoUrl(uid, url)
+                val signedInUid =
+                    FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
+                        ?: return@launch
+                if (!FirebaseWriteAccess.canUploadProfilePhoto(signedInUid, uid)) return@launch
+                val url = storageRepository.uploadProfilePhoto(signedInUid, uri)
+                userRepository.updatePhotoUrl(signedInUid, url)
 
-                val updated = userRepository.getUserProfile(uid) ?: UserProfile()
+                val updated = userRepository.getUserProfile(signedInUid) ?: UserProfile()
                 _profileState.value = ProfileUiState.Ready(updated)
             } catch (e: Exception) {
                 _profileState.value = ProfileUiState.Error(e.message ?: "Photo upload failed")

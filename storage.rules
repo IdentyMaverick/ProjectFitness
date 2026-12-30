@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// Grozz / ProjectFitness Storage rules.
+// These files are owned by the repo. They are not deployed by CI.
+// A live deploy needs a separate, explicit approval.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    match /profile_photos/{userId}/{fileName} {
+      allow read: if signedIn();
+      allow write: if signedIn()
+        && request.auth.uid == userId
+        && fileName == 'profile.jpg'
+        && request.resource.size < 5 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType == 'application/octet-stream'
+        );
+    }
+
+    match /proofs/{fileName} {
+      allow read: if signedIn();
+      allow write: if signedIn()
+        && fileName.matches(request.auth.uid + '_.*\\.mp4')
+        && request.resource.size < 50 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('video/.*')
+          || request.resource.contentType == 'application/octet-stream'
+        );
+    }
+
+    match /cloudgoogle/{allPaths=**} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
