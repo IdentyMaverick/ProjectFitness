@@ -6,6 +6,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.grozzbear.projectfitness.data.local.dao.ExerciseCatalogDao
 import com.grozzbear.projectfitness.data.local.dao.WorkoutDao
+import data.local.util.LeaderboardQuery
 import data.remote.FirebaseWriteAccess
 import data.remote.FirestorePaths
 import data.remote.LeaderboardEntry
@@ -71,24 +72,56 @@ class WorkoutRepository(
         }
     }
 
-    fun getLeaderboard(exerciseName: String): Flow<List<LeaderboardEntry>> = kotlinx.coroutines.flow.flow {
+    fun getLeaderboard(
+        exerciseName: String,
+        verifiedOnly: Boolean = false,
+    ): Flow<List<LeaderboardEntry>> = kotlinx.coroutines.flow.flow {
+        val plan = LeaderboardQuery.plan(exerciseName, verifiedOnly)
         try {
-            val snapshot =
-                firestore
-                    .collection(FirestorePaths.LEADERBOARD)
-                    .whereEqualTo("exerciseName", exerciseName)
+            emit(queryLeaderboard(plan, orderAndLimit = true))
+        } catch (e: Exception) {
+            if (plan.verifiedOnly) {
+                try {
+                    emit(queryLeaderboard(plan, orderAndLimit = false))
+                    return@flow
+                } catch (fallback: Exception) {
+                    Log.e("LeaderboardError", "Veri çekme hatası: ${fallback.message}")
+                }
+            } else {
+                Log.e("LeaderboardError", "Veri çekme hatası: ${e.message}")
+            }
+            emit(emptyList())
+        }
+    }
+
+    private suspend fun queryLeaderboard(
+        plan: LeaderboardQuery.Plan,
+        orderAndLimit: Boolean,
+    ): List<LeaderboardEntry> {
+        var query =
+            firestore
+                .collection(FirestorePaths.LEADERBOARD)
+                .whereEqualTo("exerciseName", plan.exerciseName)
+        plan.verificationStatusEquals?.let { status ->
+            query = query.whereEqualTo("verificationStatus", status)
+        }
+        val snapshot =
+            if (orderAndLimit) {
+                query
                     .orderBy(
                         "weight",
                         com.google.firebase.firestore.Query.Direction.DESCENDING,
-                    ).limit(20)
+                    ).limit(plan.pageSize.toLong())
                     .get()
                     .await()
-
-            val entries = snapshot.toObjects(LeaderboardEntry::class.java)
-            emit(entries)
-        } catch (e: Exception) {
-            Log.e("LeaderboardError", "Veri çekme hatası: ${e.message}")
-            emit(emptyList())
+            } else {
+                query.get().await()
+            }
+        val entries = snapshot.toObjects(LeaderboardEntry::class.java)
+        return if (orderAndLimit) {
+            entries
+        } else {
+            entries.sortedByDescending { it.weight }.take(plan.pageSize)
         }
     }
 }

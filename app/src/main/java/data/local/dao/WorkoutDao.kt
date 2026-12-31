@@ -260,4 +260,13 @@ interface WorkoutDao {
 
     @Query("UPDATE workout SET workoutType = 'challenge' WHERE LOWER(workoutType) = 'challange'")
     suspend fun migrateChallengeSpelling()
+
+    @Query(
+        """
+        UPDATE workout
+        SET workoutType = 'challenge'
+        WHERE workoutId = 'pull' AND LOWER(workoutType) != 'challenge'
+        """,
+    )
+    suspend fun relabelSeededPullChallenge()
 }

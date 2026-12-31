@@ -322,45 +322,12 @@ class AuthViewModel(
 
     fun loadOtherUserStats(targetUserUid: String) {
         if (targetUserUid.isBlank()) return
-        val db = FirebaseFirestore.getInstance()
         viewModelScope.launch {
             try {
-                var count = 0
-                var weight = 0f
-                var time = 0L
-
-                // 1. Antrenmanları çek
-                val userDoc =
-                    db
-                        .collection(FirestorePaths.USERS)
-                        .document(targetUserUid)
-                        .collection(FirestorePaths.HISTORY)
-                        .get()
-                        .await()
-
-                for (doc in userDoc) {
-                    count++
-                    time += doc.getLong("totalDuration") ?: 0L
-
-                    val exerciseDoc =
-                        doc.reference
-                            .collection(FirestorePaths.EXERCISES)
-                            .get()
-                            .await()
-                    for (exercisedoc in exerciseDoc) {
-                        val setDoc =
-                            exercisedoc.reference
-                                .collection(FirestorePaths.SETS)
-                                .get()
-                                .await()
-                        for (setdoc in setDoc) {
-                            // Güvenli okuma: !! yerine 0.0 kullan
-                            weight += setdoc.getDouble("weight")?.toFloat() ?: 0f
-                        }
-                    }
-                }
-                Log.e("FirestoreError", count.toString())
-                _target.value = UserStats(count, weight, (time / 60))
+                val count = repo.sessions.getUserTotalWorkoutNumber(targetUserUid).toInt()
+                val weight = repo.sessions.getTotalLiftedWeight(targetUserUid).toFloat()
+                val time = repo.sessions.getTotalSpentTime(targetUserUid)
+                _target.value = UserStats(count, weight, time)
             } catch (e: Exception) {
                 Log.e("FirestoreError", e.message.toString())
             }

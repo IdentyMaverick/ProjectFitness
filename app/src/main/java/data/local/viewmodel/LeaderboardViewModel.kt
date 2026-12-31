@@ -27,6 +27,9 @@ class LeaderboardViewModel(val repository: WorkoutRepository, requireNotNull: Pr
     private val _leaderboardData = MutableStateFlow<List<LeaderboardEntry>>(emptyList())
     val leaderboardData: StateFlow<List<LeaderboardEntry>> = _leaderboardData
 
+    private val _verifiedLeaderboardData = MutableStateFlow<List<LeaderboardEntry>>(emptyList())
+    val verifiedLeaderboardData: StateFlow<List<LeaderboardEntry>> = _verifiedLeaderboardData
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
 
@@ -106,16 +109,11 @@ class LeaderboardViewModel(val repository: WorkoutRepository, requireNotNull: Pr
             viewModelScope.launch {
                 _isLoading.value = true
                 _leaderboardData.value = emptyList()
+                _verifiedLeaderboardData.value = emptyList()
                 try {
-                    repository.getLeaderboard(exerciseName).collect { entries ->
-                        val updatedEntries =
-                            entries.map { entry ->
-                                val photo = fetchUserImage(entry.userId)
-                                entry.copy(userPhotoUri = photo)
-                            }
-                        _leaderboardData.value = updatedEntries
-                        _isLoading.value = false
-                    }
+                    _leaderboardData.value = loadLeaderboardEntries(exerciseName, verifiedOnly = false)
+                    _verifiedLeaderboardData.value = loadLeaderboardEntries(exerciseName, verifiedOnly = true)
+                    _isLoading.value = false
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -123,6 +121,21 @@ class LeaderboardViewModel(val repository: WorkoutRepository, requireNotNull: Pr
                     _isLoading.value = false
                 }
             }
+    }
+
+    private suspend fun loadLeaderboardEntries(
+        exerciseName: String,
+        verifiedOnly: Boolean,
+    ): List<LeaderboardEntry> {
+        var loaded = emptyList<LeaderboardEntry>()
+        repository.getLeaderboard(exerciseName, verifiedOnly).collect { entries ->
+            loaded =
+                entries.map { entry ->
+                    val photo = fetchUserImage(entry.userId)
+                    entry.copy(userPhotoUri = photo)
+                }
+        }
+        return loaded
     }
 
     suspend fun fetchUserImage(userId: String): String = try {
