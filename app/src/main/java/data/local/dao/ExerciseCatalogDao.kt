@@ -26,4 +26,10 @@ interface ExerciseCatalogDao {
 
     @Query("SELECT COUNT(*) FROM exercise_catalog")
     suspend fun count(): Int
+
+    @Query("SELECT * FROM exercise_catalog")
+    suspend fun getAll(): List<ExerciseCatalogEntity>
+
+    @Query("UPDATE exercise_catalog SET isActive = 0 WHERE id IN (:ids)")
+    suspend fun deactivateByIds(ids: List<String>)
 }

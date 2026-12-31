@@ -6,6 +6,7 @@ import com.grozzbear.projectfitness.data.local.dao.ExerciseCatalogDao
 import com.grozzbear.projectfitness.data.local.dao.WorkoutDao
 import com.grozzbear.projectfitness.data.remote.Workoutin
 import com.grozzbear.projectfitness.data.remote.toEntity
+import data.local.util.CatalogSync
 import data.remote.FirestorePaths
 import kotlinx.coroutines.tasks.await
 
@@ -25,16 +26,22 @@ class CatalogStore(
             val snap =
                 firestore
                     .collection(FirestorePaths.CATALOG)
-                    .whereEqualTo("isActive", true)
                     .get()
                     .await()
-            val entities =
+            val remote =
                 snap.documents.mapNotNull { doc ->
-                    val dto = doc.toObject(Workoutin::class.java)
-                    dto?.toEntity(doc.id)
+                    val dto = doc.toObject(Workoutin::class.java) ?: return@mapNotNull null
+                    dto.toEntity(doc.id).copy(isActive = doc.getBoolean("isActive") == true)
                 }
-            if (catalogDao.count() == 0 || catalogDao.count() != entities.size) {
-                catalogDao.upsertAll(entities)
+            val local = catalogDao.getAll()
+            if (CatalogSync.shouldRefresh(local, remote)) {
+                if (remote.isNotEmpty()) {
+                    catalogDao.upsertAll(remote)
+                }
+                val staleIds = CatalogSync.localIdsToDeactivate(local, remote)
+                if (staleIds.isNotEmpty()) {
+                    catalogDao.deactivateByIds(staleIds)
+                }
             }
         } catch (e: Exception) {
             Log.e("SyncCatalog", "Hata: ${e.message}")

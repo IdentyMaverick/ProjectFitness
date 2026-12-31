@@ -11,6 +11,7 @@ import com.grozzbear.projectfitness.data.local.entity.WorkoutEntity
 import com.grozzbear.projectfitness.data.local.entity.WorkoutExerciseEntity
 import data.local.util.SeededWorkouts
 import data.local.util.TemplateExerciseFirestoreMapping
+import data.local.util.TemplateSync
 import data.remote.FirestorePaths
 import java.util.UUID
 import kotlinx.coroutines.flow.first
@@ -364,10 +365,19 @@ class TemplateWorkoutStore internal constructor(
                     .get()
                     .await()
 
-            val remoteWorkouts = snap.toObjects(WorkoutEntity::class.java)
-            if (remoteWorkouts.isEmpty()) return
+            val remoteWorkouts =
+                snap.toObjects(WorkoutEntity::class.java).map { workout ->
+                    if (workout.ownerUid.isNullOrBlank()) workout.copy(ownerUid = userId) else workout
+                }.filter { TemplateSync.isOwnedByUser(it, userId) }
 
-            dao.insertAllWorkouts(remoteWorkouts)
+            val localOwned = dao.getWorkoutsForOwner(userId)
+            val localExercises = localOwned.flatMap { dao.getExercisesForWorkout(it.workoutId) }
+            val localSets = localExercises.flatMap { dao.getSetsForExercise(it.exerciseId) }
+
+            val remoteExerciseIdsByWorkout = mutableMapOf<String, Set<String>>()
+            val remoteSetIdsByExercise = mutableMapOf<String, Set<String>>()
+            val remoteExercisesByWorkout = mutableMapOf<String, List<WorkoutExerciseEntity>>()
+            val remoteSetsByExercise = mutableMapOf<String, List<SetEntity>>()
 
             for (workout in remoteWorkouts) {
                 val exerciseSnap =
@@ -385,37 +395,61 @@ class TemplateWorkoutStore internal constructor(
                             data = doc.data,
                         )
                     }
+                remoteExercisesByWorkout[workout.workoutId] = remoteExercises
+                remoteExerciseIdsByWorkout[workout.workoutId] =
+                    remoteExercises.map { it.exerciseId }.toSet()
 
-                for (ex in remoteExercises) {
-                    val finalExercise =
-                        if (ex.workoutOwnerId.isBlank()) {
-                            ex.copy(workoutOwnerId = workout.workoutId)
-                        } else {
-                            ex
-                        }
-
-                    dao.insertExercise(finalExercise)
+                for (exercise in remoteExercises) {
                     val setsSnap =
                         fs.loadSetDocuments(
                             fs
                                 .templateRef(workout.workoutId)
                                 .collection(FirestorePaths.EXERCISES)
-                                .document(finalExercise.exerciseId),
+                                .document(exercise.exerciseId),
                         )
-
                     val remoteSets =
                         setsSnap.documents.map { setDoc ->
-                            SetEntity(
+                            TemplateSync.setFromRemote(
                                 setId = setDoc.id,
-                                exerciseOwnerId = finalExercise.exerciseId,
-                                reps = setDoc.getLong("reps")?.toInt() ?: 0,
-                                weight = setDoc.getDouble("weight")?.toFloat() ?: 0f,
-                                note = setDoc.getString("note"),
-                                setIndex = setDoc.getLong("setIndex")?.toInt() ?: 0,
+                                exerciseId = exercise.exerciseId,
+                                fields = setDoc.data.orEmpty(),
                             )
                         }
+                    remoteSetsByExercise[exercise.exerciseId] = remoteSets
+                    remoteSetIdsByExercise[exercise.exerciseId] = remoteSets.map { it.setId }.toSet()
+                }
+            }
 
-                    for (set in remoteSets) {
+            val plan =
+                TemplateSync.planReconcile(
+                    signedInUid = userId,
+                    localWorkouts = localOwned,
+                    localExercises = localExercises,
+                    localSets = localSets,
+                    remoteWorkoutIds = remoteWorkouts.map { it.workoutId }.toSet(),
+                    remoteExerciseIdsByWorkout = remoteExerciseIdsByWorkout,
+                    remoteSetIdsByExercise = remoteSetIdsByExercise,
+                )
+
+            if (plan.setIdsToDelete.isNotEmpty()) {
+                dao.deleteSetsByIds(plan.setIdsToDelete)
+            }
+            if (plan.exerciseIdsToDelete.isNotEmpty()) {
+                dao.deleteExercisesByIds(plan.exerciseIdsToDelete)
+            }
+            for (workoutId in plan.workoutIdsToDelete) {
+                dao.deleteWorkout(workoutId)
+            }
+
+            if (remoteWorkouts.isNotEmpty()) {
+                dao.insertAllWorkouts(remoteWorkouts)
+            }
+
+            for (workout in remoteWorkouts) {
+                val remoteExercises = remoteExercisesByWorkout[workout.workoutId].orEmpty()
+                for (exercise in remoteExercises) {
+                    dao.insertExercise(exercise)
+                    for (set in remoteSetsByExercise[exercise.exerciseId].orEmpty()) {
                         dao.insertSet(set)
                     }
                 }
