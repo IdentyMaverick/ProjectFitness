@@ -29,9 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -102,6 +104,7 @@ fun OldWorkoutDetails(
 
     var showBottomSheet by remember { mutableStateOf(false) }
     var editingSet by remember { mutableStateOf<SetLogEntity?>(null) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var durationAdjustFlag = remember { mutableStateOf(false) }
@@ -355,8 +358,58 @@ fun OldWorkoutDetails(
                         )
                     }
                 }
+                if (canManage && !isEditModeEnabled) {
+                    item {
+                        Button(
+                            onClick = { showDeleteConfirm = true },
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = GrozzError.copy(alpha = 0.16f),
+                                    contentColor = GrozzError,
+                                ),
+                        ) {
+                            Text(
+                                text = "Delete session",
+                                fontFamily = Lexend,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete session?") },
+            text = { Text("This removes the session from this device and your cloud history.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        oldWorkoutDetailsViewModel.deleteHistoricalWorkoutById { deleted ->
+                            if (deleted) {
+                                oldWorkoutDetailsViewModel.clearTargetUser()
+                                navController.popBackStack()
+                            }
+                        }
+                    },
+                ) {
+                    Text("Delete", color = GrozzError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
     if (showBottomSheet) {
         val set = editingSet

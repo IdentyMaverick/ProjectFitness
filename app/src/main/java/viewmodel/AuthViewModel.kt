@@ -12,9 +12,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.messaging.FirebaseMessaging
 import com.grozzbear.R
 import com.grozzbear.projectfitness.data.local.repository.WorkoutRepository
-import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
-import data.local.util.WorkoutHistoryFirestoreMapping
 import data.remote.AuthRepository
 import data.remote.FirestorePaths
 import data.remote.UserProfile
@@ -267,45 +265,10 @@ class AuthViewModel(
         if (userId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val db = FirebaseFirestore.getInstance()
-                val result =
-                    db
-                        .collection(FirestorePaths.USERS)
-                        .document(userId)
-                        .collection(FirestorePaths.HISTORY)
-                        .get()
-                        .await()
-
-                for (document in result) {
-                    val mappedWorkout = document.toObject(WorkoutHistoryEntity::class.java) ?: continue
-                    val workout =
-                        WorkoutHistoryFirestoreMapping.withCompletedFlag(mappedWorkout, document.data)
-                    val sessionId = workout.sessionId.ifBlank { document.id }
-                    val existingRoomWorkout = repo.sessions.checkWorkoutExists(sessionId)
-
-                    if (existingRoomWorkout == null) {
-                        val fullData = repo.sessions.fetchOtherUserWorkoutDetails(userId, document.id)
-                        fullData?.let {
-                            repo.sessions.restoreHistorySession(
-                                it.copy(
-                                    workoutHistory =
-                                        it.workoutHistory.copy(
-                                            sessionId = sessionId,
-                                            ownerUid = userId,
-                                            isCompleted = workout.isCompleted,
-                                        ),
-                                ),
-                                userId,
-                            )
-                        }
-                    } else {
-                        repo.sessions.claimLocalHistorySession(
-                            sessionId = sessionId,
-                            ownerUid = userId,
-                            cloudHistory = workout.copy(sessionId = sessionId, ownerUid = userId),
-                        )
-                    }
-                }
+                repo.sessions.syncHistoryFromCloud(userId)
+                getTotalWorkoutNumber(userId)
+                getTotalLiftedWeight(userId)
+                getTotalSpentTime(userId)
             } catch (e: Exception) {
                 Log.e("SyncError", "Hata: ${e.message}")
             }

@@ -10,6 +10,8 @@ class FirebaseRulesFilesTest {
         val rules = readRepoFile("firestore.rules")
         assertTrue(rules.contains("match /googlecloudleaderboard/{entryId}"))
         assertTrue(rules.contains("request.resource.data.userId == request.auth.uid"))
+        assertTrue(rules.contains("match /googlecloudworkouts/{sessionId}"))
+        assertTrue(rules.contains("allow write: if isOwner(userId)"))
         assertTrue(rules.contains("match /followers/{followId}"))
         assertTrue(rules.contains("request.resource.data.followerUid == request.auth.uid"))
         assertTrue(rules.contains("match /notifications/{notificationId}"))

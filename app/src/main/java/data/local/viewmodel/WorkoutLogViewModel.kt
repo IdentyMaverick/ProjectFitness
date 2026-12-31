@@ -290,6 +290,21 @@ class WorkoutLogViewModel(
             }
 
             val currentUserId = FirebaseAuth.getInstance().currentUser?.uid
+            activeSessionId?.let {
+                workoutCompleteScreenViewModel.setWorkoutData(
+                    System.currentTimeMillis(),
+                    _elapsedTime.value,
+                )
+                repo.sessions.finishWorkout(it, System.currentTimeMillis(), _elapsedTime.value, true)
+                workoutCompleteAnalysisScreenViewModel.setActiveWorkoutId(it)
+                if (!currentUserId.isNullOrBlank()) {
+                    val uploaded = repo.sessions.saveWorkoutHistoryToFirebase(currentUserId, it)
+                    if (!uploaded) {
+                        Log.e("FirebaseError", "Completed session upload failed for $it")
+                    }
+                }
+            }
+
             if (currentUserId != null) {
                 viewModelScope.launch {
                     val userDoc =
@@ -322,22 +337,6 @@ class WorkoutLogViewModel(
                     }
                     _newRecords.value = prExercises
                     workoutCompleteScreenViewModel.setPrExercises(prExercises)
-                }
-            }
-
-            activeSessionId?.let {
-                workoutCompleteScreenViewModel.setWorkoutData(
-                    System.currentTimeMillis(),
-                    _elapsedTime.value,
-                )
-                repo.sessions.finishWorkout(it, System.currentTimeMillis(), _elapsedTime.value, true)
-                workoutCompleteAnalysisScreenViewModel.setActiveWorkoutId(it)
-                if (!currentUserId.isNullOrBlank()) {
-                    try {
-                        repo.sessions.saveWorkoutHistoryToFirebase(currentUserId, it)
-                    } catch (e: Exception) {
-                        Log.e("FirebaseError", e.message.toString())
-                    }
                 }
             }
             onComplete()
