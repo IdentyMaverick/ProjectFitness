@@ -27,6 +27,11 @@ object FirebaseWriteAccess {
         return uid == entryUserId
     }
 
+    fun canWriteOwnHistory(signedInUid: String?, targetUid: String): Boolean {
+        val uid = signedInUid(signedInUid) ?: return false
+        return targetUid.isNotBlank() && uid == targetUid
+    }
+
     fun canUploadProof(signedInUid: String?, requestedUid: String): Boolean =
         canWriteOwnLeaderboard(signedInUid, requestedUid)
 

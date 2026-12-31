@@ -14,7 +14,9 @@ import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
 import data.local.util.LiftedVolume
 import data.local.util.WorkoutHistoryFirestoreMapping
+import data.local.util.WorkoutHistorySync
 import data.local.util.WorkoutHistoryVisibility
+import data.remote.FirebaseWriteAccess
 import data.remote.FirestorePaths
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +33,8 @@ import kotlinx.coroutines.withContext
  * `set_logs` and Firestore `googlecloudusers/{uid}/googlecloudworkouts/{sessionId}`.
  *
  * Write rule: persist Room first. Cloud history is written via
- * [saveWorkoutHistoryToFirebase] after the session finishes.
+ * [saveWorkoutHistoryToFirebase] after the session finishes, and again after
+ * a finished session is edited. Deletes remove the signed-in user's cloud copy.
  */
 class SessionWorkoutStore internal constructor(
     private val dao: WorkoutDao,
@@ -115,6 +118,20 @@ class SessionWorkoutStore internal constructor(
     }
 
     suspend fun deleteHistoricalWorkoutById(sessionId: String) {
+        val existing = dao.getWorkoutByIdDirect(sessionId)
+        val signedInUid = signedInUid()
+        val ownsLocalSession =
+            existing == null ||
+                (
+                    signedInUid != null &&
+                        WorkoutHistoryVisibility.canClaimLocalSession(existing.ownerUid, signedInUid)
+                    )
+        if (signedInUid != null && ownsLocalSession) {
+            val cloudDeleted = deleteWorkoutHistoryFromFirebase(signedInUid, sessionId)
+            if (!cloudDeleted && existing?.isCompleted == true) {
+                return
+            }
+        }
         dao.deleteHistoricalWorkoutById(sessionId)
     }
 
@@ -167,6 +184,11 @@ class SessionWorkoutStore internal constructor(
         dao.completeWorkout(sessionId, dateTimestamp, duration, false, isCompleted)
     }
 
+    suspend fun markHistoryUnsynced(sessionId: String) {
+        if (sessionId.isBlank()) return
+        dao.updateWorkoutHistorySyncState(sessionId, false)
+    }
+
     suspend fun observeHistoricalExercise(exerciseId: String) = dao.observeHistoricalExercise(exerciseId)
 
     suspend fun updateExerciseNote(logId: Long, log: String) {
@@ -185,15 +207,45 @@ class SessionWorkoutStore internal constructor(
         dao.deleteMultipleSets(setId)
     }
 
-    suspend fun saveWorkoutHistoryToFirebase(userId: String, sessionId: String) {
-        if (userId.isBlank()) return
-        withContext(Dispatchers.IO) {
+    suspend fun syncFinishedSessionToCloud(sessionId: String): Boolean {
+        val userId = signedInUid() ?: return false
+        return saveWorkoutHistoryToFirebase(userId, sessionId)
+    }
+
+    suspend fun saveWorkoutHistoryToFirebase(userId: String, sessionId: String): Boolean {
+        if (!FirebaseWriteAccess.canWriteOwnHistory(signedInUid(), userId) || sessionId.isBlank()) {
+            return false
+        }
+        return withContext(Dispatchers.IO) {
             try {
                 val historyFull = dao.observeWorkoutHistory(sessionId)
-                val batch = firestore.batch()
-                val workoutRef = fs.historyRef(userId, sessionId)
+                val localHistory = historyFull.workoutHistory
+                if (!localHistory.isCompleted) return@withContext false
+                if (!WorkoutHistoryVisibility.canClaimLocalSession(localHistory.ownerUid, userId)) {
+                    return@withContext false
+                }
 
-                batch.set(workoutRef, historyFull.workoutHistory)
+                val historyToUpload =
+                    localHistory.copy(
+                        ownerUid = userId,
+                        isCompleted = true,
+                    )
+                val workoutRef = fs.historyRef(userId, sessionId)
+                val localLogIds =
+                    historyFull.exerciseWithSets
+                        .map { it.exerciseLog.logId.toString() }
+                        .toSet()
+                val remoteExercises = workoutRef.collection(FirestorePaths.EXERCISES).get().await()
+
+                val batch = firestore.batch()
+                batch.set(workoutRef, historyToUpload)
+
+                for (exerciseDoc in remoteExercises) {
+                    if (exerciseDoc.id !in localLogIds) {
+                        fs.deleteSetDocuments(exerciseDoc.reference, batch)
+                        batch.delete(exerciseDoc.reference)
+                    }
+                }
 
                 historyFull.exerciseWithSets.forEach { exerciseWith ->
                     val exerciseLog = exerciseWith.exerciseLog
@@ -204,6 +256,17 @@ class SessionWorkoutStore internal constructor(
 
                     batch.set(exerciseRef, exerciseLog)
 
+                    val localSetIds =
+                        exerciseWith.setLogs
+                            .map { it.setId.toString() }
+                            .toSet()
+                    val remoteSets = fs.loadSetDocuments(exerciseRef)
+                    for (setDoc in remoteSets) {
+                        if (setDoc.id !in localSetIds) {
+                            batch.delete(setDoc.reference)
+                        }
+                    }
+
                     exerciseWith.setLogs.sortedBy { it.setIndex }.forEach { setLog ->
                         val setRef =
                             exerciseRef
@@ -211,11 +274,120 @@ class SessionWorkoutStore internal constructor(
                                 .document(setLog.setId.toString())
                         batch.set(setRef, setLog)
                     }
+
+                    val legacySets =
+                        exerciseRef.collection(FirestorePaths.SETS_LEGACY).get().await()
+                    for (legacyDoc in legacySets) {
+                        batch.delete(legacyDoc.reference)
+                    }
                 }
 
                 batch.commit().await()
+                if (localHistory.ownerUid != userId) {
+                    dao.claimWorkoutHistoryForUser(sessionId, userId)
+                }
+                dao.updateWorkoutHistorySyncState(sessionId, true)
+                true
             } catch (e: Exception) {
                 Log.e("FirebaseError", "Hata: ${e.localizedMessage}")
+                false
+            }
+        }
+    }
+
+    suspend fun deleteWorkoutHistoryFromFirebase(userId: String, sessionId: String): Boolean {
+        if (!FirebaseWriteAccess.canWriteOwnHistory(signedInUid(), userId) || sessionId.isBlank()) {
+            return false
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                val workoutRef = fs.historyRef(userId, sessionId)
+                val batch = firestore.batch()
+                val exerciseSnapshot = workoutRef.collection(FirestorePaths.EXERCISES).get().await()
+                for (exerciseDoc in exerciseSnapshot) {
+                    fs.deleteSetDocuments(exerciseDoc.reference, batch)
+                    batch.delete(exerciseDoc.reference)
+                }
+                batch.delete(workoutRef)
+                batch.commit().await()
+                true
+            } catch (e: Exception) {
+                Log.e("FirebaseError", "History delete failed: ${e.localizedMessage}")
+                false
+            }
+        }
+    }
+
+    /**
+     * Downloads the signed-in user's cloud history. Missing sessions are inserted.
+     * Synced local sessions are replaced from the cloud copy, including exercises
+     * and sets. Unsynced completed local sessions are uploaded again.
+     * An incomplete local row is updated when the cloud copy is completed.
+     */
+    suspend fun syncHistoryFromCloud(userId: String) {
+        if (!FirebaseWriteAccess.canWriteOwnHistory(signedInUid(), userId)) return
+        withContext(Dispatchers.IO) {
+            val snapshot = fs.historyCol(userId).get().await()
+            val remoteSessionIds = mutableSetOf<String>()
+
+            for (document in snapshot) {
+                val mappedWorkout = document.toObject(WorkoutHistoryEntity::class.java) ?: continue
+                val workout =
+                    WorkoutHistoryFirestoreMapping.withCompletedFlag(mappedWorkout, document.data)
+                val sessionId = workout.sessionId.ifBlank { document.id }
+                remoteSessionIds.add(sessionId)
+                val existing = dao.getWorkoutByIdDirect(sessionId)
+                when (
+                    WorkoutHistorySync.downloadAction(
+                        existing,
+                        userId,
+                        cloudCompleted = workout.isCompleted,
+                    )
+                ) {
+                    WorkoutHistorySync.DownloadAction.INSERT,
+                    WorkoutHistorySync.DownloadAction.REFRESH_FROM_CLOUD,
+                    -> {
+                        val fullData = fetchOtherUserWorkoutDetails(userId, document.id) ?: continue
+                        val restored =
+                            fullData.copy(
+                                workoutHistory =
+                                    fullData.workoutHistory.copy(
+                                        sessionId = sessionId,
+                                        ownerUid = userId,
+                                        isCompleted = workout.isCompleted,
+                                        totalDuration = workout.totalDuration,
+                                        dateTimestamp = workout.dateTimestamp,
+                                        syncState = true,
+                                    ),
+                            )
+                        if (existing == null) {
+                            restoreHistorySession(restored, userId)
+                        } else {
+                            replaceLocalHistoryFromCloud(restored, userId)
+                        }
+                    }
+                    WorkoutHistorySync.DownloadAction.RETRY_LOCAL_UPLOAD -> {
+                        saveWorkoutHistoryToFirebase(userId, sessionId)
+                    }
+                    WorkoutHistorySync.DownloadAction.KEEP_LOCAL,
+                    WorkoutHistorySync.DownloadAction.SKIP,
+                    -> Unit
+                }
+            }
+
+            dao.getCompletedWorkoutHistoryForUser(userId).forEach { local ->
+                when {
+                    WorkoutHistorySync.shouldRetryUploadWhenMissingFromCloud(
+                        local,
+                        remoteSessionIds,
+                        userId,
+                    ) -> saveWorkoutHistoryToFirebase(userId, local.sessionId)
+                    WorkoutHistorySync.shouldRemoveSyncedLocalMissingFromCloud(
+                        local,
+                        remoteSessionIds,
+                        userId,
+                    ) -> dao.deleteHistoricalWorkoutById(local.sessionId)
+                }
             }
         }
     }
@@ -332,7 +504,7 @@ class SessionWorkoutStore internal constructor(
                 } else {
                     historyFull.workoutHistory
                 }
-            dao.insertHistoricalWorkout(history)
+            dao.insertHistoricalWorkout(history.copy(syncState = history.syncState || !ownerUid.isNullOrBlank()))
 
             historyFull.exerciseWithSets.forEach { exerciseWith ->
                 val newLogId = dao.insertHistoricalExercise(exerciseWith.exerciseLog)
@@ -390,9 +562,41 @@ class SessionWorkoutStore internal constructor(
         }
     }
 
+    suspend fun replaceLocalHistoryFromCloud(historyFull: WorkoutHistoryFull, ownerUid: String) {
+        if (ownerUid.isBlank()) return
+        withContext(Dispatchers.IO) {
+            val sessionId = historyFull.workoutHistory.sessionId
+            val existing = dao.getWorkoutByIdDirect(sessionId) ?: return@withContext
+            if (!WorkoutHistoryVisibility.canClaimLocalSession(existing.ownerUid, ownerUid)) {
+                return@withContext
+            }
+            val exercises =
+                historyFull.exerciseWithSets.map { exerciseWith ->
+                    exerciseWith.exerciseLog.copy(sessionOwnerId = sessionId)
+                }
+            val setsByLogId =
+                historyFull.exerciseWithSets.associate { exerciseWith ->
+                    exerciseWith.exerciseLog.logId to exerciseWith.setLogs
+                }
+            dao.replaceHistorySessionGraph(
+                history =
+                    historyFull.workoutHistory.copy(
+                        ownerUid = ownerUid,
+                        syncState = true,
+                    ),
+                exercises = exercises,
+                setsByLogId = setsByLogId,
+            )
+        }
+    }
+
     suspend fun updateSessionDuration(sessionId: String, duration: Long) {
         dao.updateSessionDuration(sessionId, duration)
+        markHistoryUnsynced(sessionId)
     }
+
+    private fun signedInUid(): String? =
+        FirebaseWriteAccess.signedInUid(FirebaseAuth.getInstance().currentUser?.uid)
 
     private fun WorkoutHistoryFull.sortedByExerciseOrder() = copy(
         exerciseWithSets = exerciseWithSets.sortedBy { it.exerciseLog.setOrder },
