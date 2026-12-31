@@ -65,9 +65,15 @@ class OldWorkoutDetailsViewModel(private val repo: WorkoutRepository) : ViewMode
         exitEditMode()
     }
 
-    fun deleteHistoricalWorkoutById() {
+    fun deleteHistoricalWorkoutById(onComplete: (Boolean) -> Unit = {}) {
+        if (!_canManage.value || sessionId.value.isBlank()) {
+            onComplete(false)
+            return
+        }
         viewModelScope.launch {
             repo.sessions.deleteHistoricalWorkoutById(sessionId.value)
+            val deleted = repo.sessions.checkWorkoutExists(sessionId.value) == null
+            onComplete(deleted)
         }
     }
 
@@ -165,6 +171,9 @@ class OldWorkoutDetailsViewModel(private val repo: WorkoutRepository) : ViewMode
                     draft.workoutHistory.totalDuration,
                 )
             }
+
+            repo.sessions.markHistoryUnsynced(sessionId.value)
+            repo.sessions.syncFinishedSessionToCloud(sessionId.value)
 
             exitEditMode()
         }

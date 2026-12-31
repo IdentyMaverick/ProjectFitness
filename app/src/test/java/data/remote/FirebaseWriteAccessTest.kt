@@ -17,6 +17,15 @@ class FirebaseWriteAccessTest {
     }
 
     @Test
+    fun signedInUserCanWriteOwnHistoryOnly() {
+        assertTrue(FirebaseWriteAccess.canWriteOwnHistory("user-a", "user-a"))
+        assertFalse(FirebaseWriteAccess.canWriteOwnHistory("user-a", "user-b"))
+        assertFalse(FirebaseWriteAccess.canWriteOwnHistory(null, "user-a"))
+        assertFalse(FirebaseWriteAccess.canWriteOwnHistory("", "user-a"))
+        assertFalse(FirebaseWriteAccess.canWriteOwnHistory("user-a", ""))
+    }
+
+    @Test
     fun leaderboardDocumentIdUsesOwnerAndExercise() {
         assertEquals(
             "user-a_Bench Press",

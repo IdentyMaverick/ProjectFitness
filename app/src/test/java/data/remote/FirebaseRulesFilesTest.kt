@@ -10,6 +10,8 @@ class FirebaseRulesFilesTest {
         val rules = readRepoFile("firestore.rules")
         assertTrue(rules.contains("match /googlecloudleaderboard/{entryId}"))
         assertTrue(rules.contains("request.resource.data.userId == request.auth.uid"))
+        assertTrue(rules.contains("match /googlecloudworkouts/{sessionId}"))
+        assertTrue(rules.contains("allow write: if isOwner(userId)"))
         assertTrue(rules.contains("match /followers/{followId}"))
         assertTrue(rules.contains("request.resource.data.followerUid == request.auth.uid"))
         assertTrue(rules.contains("match /notifications/{notificationId}"))
@@ -33,6 +35,16 @@ class FirebaseRulesFilesTest {
         val json = readRepoFile("firebase.json")
         assertTrue(json.contains("\"rules\": \"firestore.rules\""))
         assertTrue(json.contains("\"rules\": \"storage.rules\""))
+        assertTrue(json.contains("\"indexes\": \"firestore.indexes.json\""))
+    }
+
+    @Test
+    fun firestoreIndexesCoverVerifiedLeaderboardQuery() {
+        val indexes = readRepoFile("firestore.indexes.json")
+        assertTrue(indexes.contains("googlecloudleaderboard"))
+        assertTrue(indexes.contains("verificationStatus"))
+        assertTrue(indexes.contains("exerciseName"))
+        assertTrue(indexes.contains("\"weight\""))
     }
 
     private fun readRepoFile(name: String): String {

@@ -7,6 +7,7 @@ import com.grozzbear.projectfitness.data.local.entity.SetEntity
 import com.grozzbear.projectfitness.data.local.entity.WorkoutEntity
 import com.grozzbear.projectfitness.data.local.entity.WorkoutExerciseEntity
 import com.grozzbear.projectfitness.data.local.repository.WorkoutRepository
+import data.local.util.CreateWorkoutCloudPayload
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,7 @@ data class ExerciseDraft(
     val name: String,
     val bodyPart: String,
     val equipment: String,
+    val secondaryMuscles: List<String> = emptyList(),
     val sets: List<SetDraft> = listOf(SetDraft(), SetDraft(), SetDraft()),
 )
 
@@ -65,6 +67,7 @@ class CreateWorkoutViewModel(private val repo: WorkoutRepository) : ViewModel() 
                             name = e.name,
                             bodyPart = e.bodyPart,
                             equipment = e.equipment,
+                            secondaryMuscles = CreateWorkoutCloudPayload.secondaryMusclesFromCatalog(e.secondaryMuscles),
                             sets = listOf(SetDraft(), SetDraft(), SetDraft()),
                         )
                     }
@@ -148,8 +151,10 @@ class CreateWorkoutViewModel(private val repo: WorkoutRepository) : ViewModel() 
                 val exercisesForSync = mutableListOf<WorkoutExerciseEntity>()
                 val setForSync = mutableListOf<SetEntity>()
 
-                for (draft in _draftExercises.value) {
+                for ((orderIndex, draft) in _draftExercises.value.withIndex()) {
                     val newExerciseId = UUID.randomUUID().toString()
+                    val secondaryMuscles =
+                        CreateWorkoutCloudPayload.secondaryMusclesFromCatalog(draft.secondaryMuscles)
 
                     repo.templates.addExercise(
                         exerciseId = newExerciseId,
@@ -157,15 +162,18 @@ class CreateWorkoutViewModel(private val repo: WorkoutRepository) : ViewModel() 
                         name = draft.name,
                         catalogExerciseId = draft.catalogId,
                         bodyPart = draft.bodyPart,
-                        secondaryMuscles = listOf(draft.equipment),
+                        secondaryMuscles = secondaryMuscles,
                     )
 
                     exercisesForSync.add(
-                        WorkoutExerciseEntity(
+                        CreateWorkoutCloudPayload.exerciseForSync(
                             exerciseId = newExerciseId,
-                            workoutOwnerId = workoutId,
-                            exerciseName = draft.name,
+                            workoutId = workoutId,
+                            name = draft.name,
                             catalogExerciseId = draft.catalogId,
+                            bodyPart = draft.bodyPart,
+                            secondaryMuscles = secondaryMuscles,
+                            orderIndex = orderIndex,
                         ),
                     )
 

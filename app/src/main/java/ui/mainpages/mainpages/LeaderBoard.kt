@@ -112,6 +112,7 @@ import com.grozzbear.ui.theme.GrozzYellow
 import com.grozzbear.ui.theme.Lexend
 import com.grozzbear.ui.theme.Oswald
 import data.local.db.VideoCacheProvider
+import data.local.util.OneRepMax
 import data.local.viewmodel.LeaderboardViewModel
 import data.remote.LeaderboardEntry
 import ui.mainpages.navigation.NavigationBarLeaderboard
@@ -142,10 +143,7 @@ fun LeaderBoard(
     val menuSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val leaderboardEntries by leaderboardViewModel.leaderboardData.collectAsState()
     val isLoading by leaderboardViewModel.isLoading.collectAsState()
-    val verifiedLeaderboardEntries =
-        remember(leaderboardEntries) {
-            leaderboardEntries.filter { it.verificationStatus == "verified" }
-        }
+    val verifiedLeaderboardEntries by leaderboardViewModel.verifiedLeaderboardData.collectAsState()
     val rankInfo by leaderboardViewModel.currentUserRankInfo.collectAsState()
     val infoDialog = remember { mutableStateOf(false) }
     val tabTitles = listOf("All", "Verified")
@@ -1164,15 +1162,8 @@ private fun AddPrSectionLabel(text: String) {
     )
 }
 
-fun estimateOneRepMax(weight: String, reps: String): Double {
-    val weightVal = weight.toDoubleOrNull() ?: 0.0
-    val repsVal = (reps.toDoubleOrNull() ?: 0.0).coerceAtMost(36.0)
-    return if (weightVal > 0 && repsVal > 0) {
-        weightVal / (1.0278 - (0.0278 * repsVal))
-    } else {
-        0.0
-    }
-}
+fun estimateOneRepMax(weight: String, reps: String): Double =
+    OneRepMax.estimate(weight, reps)
 
 @Composable
 fun WeightInputField(weight: (String) -> Unit, weightString: String) {

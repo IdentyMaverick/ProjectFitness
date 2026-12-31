@@ -46,6 +46,36 @@ interface WorkoutDao {
     @Query("DELETE FROM workout_history WHERE sessionId = :sessionId")
     suspend fun deleteHistoricalWorkoutById(sessionId: String)
 
+    @Query("DELETE FROM exercise_logs WHERE sessionOwnerId = :sessionId")
+    suspend fun deleteExerciseLogsForSession(sessionId: String)
+
+    @Query("UPDATE workout_history SET syncState = :syncState WHERE sessionId = :sessionId")
+    suspend fun updateWorkoutHistorySyncState(sessionId: String, syncState: Boolean)
+
+    @Query(
+        """
+        SELECT * FROM workout_history
+        WHERE ownerUid = :uid AND isCompleted = 1
+        """,
+    )
+    suspend fun getCompletedWorkoutHistoryForUser(uid: String): List<WorkoutHistoryEntity>
+
+    @Transaction
+    suspend fun replaceHistorySessionGraph(
+        history: WorkoutHistoryEntity,
+        exercises: List<ExerciseLogEntity>,
+        setsByLogId: Map<Long, List<SetLogEntity>>,
+    ) {
+        deleteExerciseLogsForSession(history.sessionId)
+        insertHistoricalWorkout(history)
+        exercises.forEach { exercise ->
+            val logId = insertHistoricalExercise(exercise)
+            setsByLogId[exercise.logId].orEmpty().forEach { setLog ->
+                insertHistoricalSet(setLog.copy(logOwnerId = logId))
+            }
+        }
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistoricalExercises(logs: List<ExerciseLogEntity>)
 
@@ -245,4 +275,13 @@ interface WorkoutDao {
 
     @Query("UPDATE workout SET workoutType = 'challenge' WHERE LOWER(workoutType) = 'challange'")
     suspend fun migrateChallengeSpelling()
+
+    @Query(
+        """
+        UPDATE workout
+        SET workoutType = 'challenge'
+        WHERE workoutId = 'pull' AND LOWER(workoutType) != 'challenge'
+        """,
+    )
+    suspend fun relabelSeededPullChallenge()
 }

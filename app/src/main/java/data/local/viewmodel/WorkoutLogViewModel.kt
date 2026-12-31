@@ -11,6 +11,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.grozzbear.projectfitness.data.local.entity.SetEntity
 import data.local.entity.SetLogEntity
+import data.local.util.OneRepMax
 import data.remote.FirestorePaths
 import data.remote.LeaderboardEntry
 import kotlinx.coroutines.delay
@@ -290,6 +291,21 @@ class WorkoutLogViewModel(
             }
 
             val currentUserId = FirebaseAuth.getInstance().currentUser?.uid
+            activeSessionId?.let {
+                workoutCompleteScreenViewModel.setWorkoutData(
+                    System.currentTimeMillis(),
+                    _elapsedTime.value,
+                )
+                repo.sessions.finishWorkout(it, System.currentTimeMillis(), _elapsedTime.value, true)
+                workoutCompleteAnalysisScreenViewModel.setActiveWorkoutId(it)
+                if (!currentUserId.isNullOrBlank()) {
+                    val uploaded = repo.sessions.saveWorkoutHistoryToFirebase(currentUserId, it)
+                    if (!uploaded) {
+                        Log.e("FirebaseError", "Completed session upload failed for $it")
+                    }
+                }
+            }
+
             if (currentUserId != null) {
                 viewModelScope.launch {
                     val userDoc =
@@ -324,22 +340,6 @@ class WorkoutLogViewModel(
                     workoutCompleteScreenViewModel.setPrExercises(prExercises)
                 }
             }
-
-            activeSessionId?.let {
-                workoutCompleteScreenViewModel.setWorkoutData(
-                    System.currentTimeMillis(),
-                    _elapsedTime.value,
-                )
-                repo.sessions.finishWorkout(it, System.currentTimeMillis(), _elapsedTime.value, true)
-                workoutCompleteAnalysisScreenViewModel.setActiveWorkoutId(it)
-                if (!currentUserId.isNullOrBlank()) {
-                    try {
-                        repo.sessions.saveWorkoutHistoryToFirebase(currentUserId, it)
-                    } catch (e: Exception) {
-                        Log.e("FirebaseError", e.message.toString())
-                    }
-                }
-            }
             onComplete()
         }
     }
@@ -347,12 +347,7 @@ class WorkoutLogViewModel(
     fun calculateAndStoreMax(exerciseName: String, weight: Float, reps: Int) {
         if (weight <= 0f || reps <= 0) return
 
-        val current1RM =
-            if (reps == 1) {
-                weight.toDouble()
-            } else {
-                weight * (1 + reps / 30.0)
-            }
+        val current1RM = OneRepMax.estimate(weight, reps)
 
         val previousMax = calculateMaxMap[exerciseName] ?: 0.0
         if (current1RM > previousMax) {

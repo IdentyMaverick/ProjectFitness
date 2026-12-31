@@ -12,9 +12,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.messaging.FirebaseMessaging
 import com.grozzbear.R
 import com.grozzbear.projectfitness.data.local.repository.WorkoutRepository
-import data.local.entity.WorkoutHistoryEntity
 import data.local.entity.WorkoutHistoryFull
-import data.local.util.WorkoutHistoryFirestoreMapping
 import data.remote.AuthRepository
 import data.remote.FirestorePaths
 import data.remote.UserProfile
@@ -267,45 +265,10 @@ class AuthViewModel(
         if (userId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val db = FirebaseFirestore.getInstance()
-                val result =
-                    db
-                        .collection(FirestorePaths.USERS)
-                        .document(userId)
-                        .collection(FirestorePaths.HISTORY)
-                        .get()
-                        .await()
-
-                for (document in result) {
-                    val mappedWorkout = document.toObject(WorkoutHistoryEntity::class.java) ?: continue
-                    val workout =
-                        WorkoutHistoryFirestoreMapping.withCompletedFlag(mappedWorkout, document.data)
-                    val sessionId = workout.sessionId.ifBlank { document.id }
-                    val existingRoomWorkout = repo.sessions.checkWorkoutExists(sessionId)
-
-                    if (existingRoomWorkout == null) {
-                        val fullData = repo.sessions.fetchOtherUserWorkoutDetails(userId, document.id)
-                        fullData?.let {
-                            repo.sessions.restoreHistorySession(
-                                it.copy(
-                                    workoutHistory =
-                                        it.workoutHistory.copy(
-                                            sessionId = sessionId,
-                                            ownerUid = userId,
-                                            isCompleted = workout.isCompleted,
-                                        ),
-                                ),
-                                userId,
-                            )
-                        }
-                    } else {
-                        repo.sessions.claimLocalHistorySession(
-                            sessionId = sessionId,
-                            ownerUid = userId,
-                            cloudHistory = workout.copy(sessionId = sessionId, ownerUid = userId),
-                        )
-                    }
-                }
+                repo.sessions.syncHistoryFromCloud(userId)
+                getTotalWorkoutNumber(userId)
+                getTotalLiftedWeight(userId)
+                getTotalSpentTime(userId)
             } catch (e: Exception) {
                 Log.e("SyncError", "Hata: ${e.message}")
             }
@@ -359,45 +322,12 @@ class AuthViewModel(
 
     fun loadOtherUserStats(targetUserUid: String) {
         if (targetUserUid.isBlank()) return
-        val db = FirebaseFirestore.getInstance()
         viewModelScope.launch {
             try {
-                var count = 0
-                var weight = 0f
-                var time = 0L
-
-                // 1. Antrenmanları çek
-                val userDoc =
-                    db
-                        .collection(FirestorePaths.USERS)
-                        .document(targetUserUid)
-                        .collection(FirestorePaths.HISTORY)
-                        .get()
-                        .await()
-
-                for (doc in userDoc) {
-                    count++
-                    time += doc.getLong("totalDuration") ?: 0L
-
-                    val exerciseDoc =
-                        doc.reference
-                            .collection(FirestorePaths.EXERCISES)
-                            .get()
-                            .await()
-                    for (exercisedoc in exerciseDoc) {
-                        val setDoc =
-                            exercisedoc.reference
-                                .collection(FirestorePaths.SETS)
-                                .get()
-                                .await()
-                        for (setdoc in setDoc) {
-                            // Güvenli okuma: !! yerine 0.0 kullan
-                            weight += setdoc.getDouble("weight")?.toFloat() ?: 0f
-                        }
-                    }
-                }
-                Log.e("FirestoreError", count.toString())
-                _target.value = UserStats(count, weight, (time / 60))
+                val count = repo.sessions.getUserTotalWorkoutNumber(targetUserUid).toInt()
+                val weight = repo.sessions.getTotalLiftedWeight(targetUserUid).toFloat()
+                val time = repo.sessions.getTotalSpentTime(targetUserUid)
+                _target.value = UserStats(count, weight, time)
             } catch (e: Exception) {
                 Log.e("FirestoreError", e.message.toString())
             }
