@@ -7,6 +7,8 @@ import data.local.entity.WorkoutHistoryEntity
  *
  * Unsynced local completed sessions stay local and are retried. Synced sessions
  * can be replaced from the cloud copy, including nested exercises and sets.
+ * An incomplete local row is replaced when the cloud copy of the same session
+ * is already completed.
  */
 object WorkoutHistorySync {
     enum class DownloadAction {
@@ -22,13 +24,23 @@ object WorkoutHistorySync {
         return signedInUid == targetUid
     }
 
-    fun downloadAction(local: WorkoutHistoryEntity?, signedInUid: String): DownloadAction {
+    fun downloadAction(
+        local: WorkoutHistoryEntity?,
+        signedInUid: String,
+        cloudCompleted: Boolean = false,
+    ): DownloadAction {
         if (signedInUid.isBlank()) return DownloadAction.SKIP
         if (local == null) return DownloadAction.INSERT
         if (!WorkoutHistoryVisibility.canClaimLocalSession(local.ownerUid, signedInUid)) {
             return DownloadAction.SKIP
         }
-        if (!local.isCompleted) return DownloadAction.KEEP_LOCAL
+        if (!local.isCompleted) {
+            return if (cloudCompleted) {
+                DownloadAction.REFRESH_FROM_CLOUD
+            } else {
+                DownloadAction.KEEP_LOCAL
+            }
+        }
         if (!local.syncState) return DownloadAction.RETRY_LOCAL_UPLOAD
         return DownloadAction.REFRESH_FROM_CLOUD
     }

@@ -46,7 +46,20 @@ class WorkoutHistorySyncTest {
         val inProgress = syncedOwned.copy(isCompleted = false, syncState = false)
         assertEquals(
             WorkoutHistorySync.DownloadAction.KEEP_LOCAL,
-            WorkoutHistorySync.downloadAction(inProgress, "user-a"),
+            WorkoutHistorySync.downloadAction(inProgress, "user-a", cloudCompleted = false),
+        )
+    }
+
+    @Test
+    fun incompleteLocalSessionTakesCompletedCloudCopy() {
+        val incomplete = syncedOwned.copy(isCompleted = false, syncState = true, totalDuration = 0)
+        assertEquals(
+            WorkoutHistorySync.DownloadAction.REFRESH_FROM_CLOUD,
+            WorkoutHistorySync.downloadAction(incomplete, "user-a", cloudCompleted = true),
+        )
+        assertEquals(
+            WorkoutHistorySync.DownloadAction.SKIP,
+            WorkoutHistorySync.downloadAction(incomplete, "user-b", cloudCompleted = true),
         )
     }
 

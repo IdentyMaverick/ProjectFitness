@@ -321,6 +321,7 @@ class SessionWorkoutStore internal constructor(
      * Downloads the signed-in user's cloud history. Missing sessions are inserted.
      * Synced local sessions are replaced from the cloud copy, including exercises
      * and sets. Unsynced completed local sessions are uploaded again.
+     * An incomplete local row is updated when the cloud copy is completed.
      */
     suspend fun syncHistoryFromCloud(userId: String) {
         if (!FirebaseWriteAccess.canWriteOwnHistory(signedInUid(), userId)) return
@@ -335,7 +336,13 @@ class SessionWorkoutStore internal constructor(
                 val sessionId = workout.sessionId.ifBlank { document.id }
                 remoteSessionIds.add(sessionId)
                 val existing = dao.getWorkoutByIdDirect(sessionId)
-                when (WorkoutHistorySync.downloadAction(existing, userId)) {
+                when (
+                    WorkoutHistorySync.downloadAction(
+                        existing,
+                        userId,
+                        cloudCompleted = workout.isCompleted,
+                    )
+                ) {
                     WorkoutHistorySync.DownloadAction.INSERT,
                     WorkoutHistorySync.DownloadAction.REFRESH_FROM_CLOUD,
                     -> {
